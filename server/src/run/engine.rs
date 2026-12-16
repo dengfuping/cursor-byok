@@ -547,15 +547,16 @@ impl RunEngine {
                         usage,
                     );
                 }
-                let summary = cycle.text.trim().to_string();
-                if summary.is_empty() {
+                let Some(summary) =
+                    super::compaction::usable_summary(&cycle.text).map(str::to_owned)
+                else {
                     return (
                         RunOutcome::Failed(RunFailure::Protocol(
-                            "compaction model returned an empty summary".into(),
+                            "compaction model returned no usable summary".into(),
                         )),
                         usage,
                     );
-                }
+                };
                 let event_id = format!("summary:{}", prepared.run_id);
                 let summary_message = CanonicalMessage {
                     message_id: format!("runtime:{event_id}"),
@@ -789,108 +790,151 @@ impl RunEngine {
         emit(client, RunEvent::AutoCompactionStarted)
             .await
             .map_err(|_| client_failure())?;
-        let provider_call_index = self
+        let mut pending_insertions = Vec::new();
+        let mut break_messages = None;
+        let mut compaction_usage = None;
+        let mut summary_attempt = 0_u8;
+        let mut provider_call_index = self
             .store
             .begin_provider_call(&prepared.run_id)
             .await
             .map_err(|error| RunOutcome::Failed(error.into()))?;
-        let history = crate::model::project_messages(&compactable)
-            .map(|history| {
-                super::compaction::compaction_history(history, prepared.model.context_window_tokens)
-            })
-            .map_err(|error| RunOutcome::Failed(error.into()))?;
-        let mut model = prepared.model.clone();
-        model.max_output_tokens = Some(super::compaction::OUTPUT_TOKENS);
-        model.reasoning.enabled = false;
-        model.reasoning.effort = None;
-        let invocation = crate::model::ModelInvocation {
-            call_id: format!("{}:{provider_call_index}", prepared.run_id),
-            run_id: prepared.run_id.to_string(),
-            conversation_id: prepared.conversation_id.to_string(),
-            provider_call_index,
-            request: crate::model::ModelRequest {
-                prompt: crate::model::PromptSpec {
-                    instructions: super::compaction::INSTRUCTIONS.into(),
-                    tools: Vec::new(),
-                },
-                model,
-                history,
-            },
-        };
-        let cycle_cancellation = cancellation.child_token();
-        let (silent_events, mut discarded_events) = tokio::sync::mpsc::channel(256);
-        let drain = tokio::spawn(async move { while discarded_events.recv().await.is_some() {} });
-        let mut pending_insertions = Vec::new();
-        let mut break_messages = None;
-        let cycle = {
-            let cycle = consume_model_cycle(
-                self.provider.stream(invocation, cycle_cancellation.clone()),
-                &silent_events,
-                &cycle_cancellation,
-            );
-            tokio::pin!(cycle);
-            loop {
-                tokio::select! {
-                    biased;
-                    command = client.commands.recv() => match command {
-                        Some(RunCommand::InsertMessages(insertion)) => {
-                            pending_insertions.push(insertion);
-                        }
-                        Some(RunCommand::BreakMessages(messages)) => {
-                            cycle_cancellation.cancel();
-                            break_messages = Some(messages);
-                            break cycle.await;
-                        }
-                        Some(RunCommand::Cancel) => {
-                            cycle_cancellation.cancel();
-                            let _ = cycle.await;
-                            return Err(RunOutcome::Cancelled);
-                        }
-                        Some(RunCommand::ToolResult(_)) => {
-                            cycle_cancellation.cancel();
-                            let _ = cycle.await;
-                            return Err(RunOutcome::Failed(RunFailure::Protocol(
-                                "received a tool result while automatic compaction was running".into(),
-                            )));
-                        }
-                        None => {
-                            cycle_cancellation.cancel();
-                            let _ = cycle.await;
-                            return Err(client_failure());
-                        }
+        // A model can answer a summary request by replaying tool-call markup.
+        // Treat that as a failed attempt, retry once, then use the durable fallback.
+        let summary = loop {
+            let first_attempt = summary_attempt == 0;
+            summary_attempt += 1;
+            if !first_attempt {
+                provider_call_index = self
+                    .store
+                    .begin_provider_call(&prepared.run_id)
+                    .await
+                    .map_err(|error| RunOutcome::Failed(error.into()))?;
+            }
+            let history = crate::model::project_messages(&compactable)
+                .map(|history| {
+                    super::compaction::compaction_history(
+                        history,
+                        prepared.model.context_window_tokens,
+                    )
+                })
+                .map_err(|error| RunOutcome::Failed(error.into()))?;
+            let mut model = prepared.model.clone();
+            model.max_output_tokens = Some(super::compaction::OUTPUT_TOKENS);
+            model.reasoning.enabled = false;
+            model.reasoning.effort = None;
+            let mut instructions = super::compaction::INSTRUCTIONS.to_string();
+            if !first_attempt {
+                instructions.push_str(
+                    " Your previous reply was not a usable summary. Tools are unavailable; return plain prose only.",
+                );
+            }
+            let invocation = crate::model::ModelInvocation {
+                call_id: format!("{}:{provider_call_index}", prepared.run_id),
+                run_id: prepared.run_id.to_string(),
+                conversation_id: prepared.conversation_id.to_string(),
+                provider_call_index,
+                request: crate::model::ModelRequest {
+                    prompt: crate::model::PromptSpec {
+                        instructions,
+                        tools: Vec::new(),
                     },
-                    result = &mut cycle => break result,
+                    model,
+                    history,
+                },
+            };
+            let cycle_cancellation = cancellation.child_token();
+            let (silent_events, mut discarded_events) = tokio::sync::mpsc::channel(256);
+            let drain =
+                tokio::spawn(async move { while discarded_events.recv().await.is_some() {} });
+            let cycle = {
+                let cycle = consume_model_cycle(
+                    self.provider.stream(invocation, cycle_cancellation.clone()),
+                    &silent_events,
+                    &cycle_cancellation,
+                );
+                tokio::pin!(cycle);
+                loop {
+                    tokio::select! {
+                        biased;
+                        command = client.commands.recv() => match command {
+                            Some(RunCommand::InsertMessages(insertion)) => {
+                                pending_insertions.push(insertion);
+                            }
+                            Some(RunCommand::BreakMessages(messages)) => {
+                                cycle_cancellation.cancel();
+                                break_messages = Some(messages);
+                                break cycle.await;
+                            }
+                            Some(RunCommand::Cancel) => {
+                                cycle_cancellation.cancel();
+                                let _ = cycle.await;
+                                return Err(RunOutcome::Cancelled);
+                            }
+                            Some(RunCommand::ToolResult(_)) => {
+                                cycle_cancellation.cancel();
+                                let _ = cycle.await;
+                                return Err(RunOutcome::Failed(RunFailure::Protocol(
+                                    "received a tool result while automatic compaction was running"
+                                        .into(),
+                                )));
+                            }
+                            None => {
+                                cycle_cancellation.cancel();
+                                let _ = cycle.await;
+                                return Err(client_failure());
+                            }
+                        },
+                        result = &mut cycle => break result,
+                    }
+                }
+            };
+            drop(silent_events);
+            let _ = drain.await;
+            let (candidate, usage) = match (break_messages.is_some(), cycle) {
+                (true, Ok(cycle)) => (
+                    Some(super::compaction::fallback_summary(&compactable)),
+                    cycle.usage,
+                ),
+                (true, Err(failure)) => (
+                    Some(super::compaction::fallback_summary(&compactable)),
+                    failure.usage,
+                ),
+                (false, Ok(cycle)) => {
+                    let candidate = if cycle.calls.is_empty() {
+                        super::compaction::usable_summary(&cycle.text).map(str::to_owned)
+                    } else {
+                        None
+                    };
+                    if candidate.is_none() {
+                        tracing::warn!(
+                            "automatic compaction returned no usable summary; retrying or using fallback"
+                        );
+                    }
+                    (candidate, cycle.usage)
+                }
+                (false, Err(failure)) => {
+                    tracing::warn!(
+                        error = ?failure.failure,
+                        "automatic compaction model failed; retrying or using fallback"
+                    );
+                    (None, failure.usage)
+                }
+            };
+            if let Some(usage) = usage {
+                match &mut compaction_usage {
+                    Some(total) => *total += usage,
+                    None => compaction_usage = Some(usage),
                 }
             }
-        };
-        drop(silent_events);
-        let _ = drain.await;
-        let (summary, compaction_usage) = match (break_messages.is_some(), cycle) {
-            (true, Ok(cycle)) => (
-                super::compaction::fallback_summary(&compactable),
-                cycle.usage,
-            ),
-            (true, Err(failure)) => (
-                super::compaction::fallback_summary(&compactable),
-                failure.usage,
-            ),
-            (false, Ok(cycle)) if cycle.calls.is_empty() && !cycle.text.trim().is_empty() => {
-                (cycle.text.trim().to_string(), cycle.usage)
+            if let Some(summary) = candidate {
+                break summary;
             }
-            (false, Ok(cycle)) => {
-                tracing::warn!("automatic compaction returned no usable summary; using fallback");
-                (
-                    super::compaction::fallback_summary(&compactable),
-                    cycle.usage,
-                )
+            if first_attempt && break_messages.is_none() {
+                continue;
             }
-            (false, Err(failure)) => {
-                tracing::warn!(error = ?failure.failure, "automatic compaction model failed; using fallback");
-                (
-                    super::compaction::fallback_summary(&compactable),
-                    failure.usage,
-                )
-            }
+            tracing::warn!("automatic compaction has no usable summary; using fallback");
+            break super::compaction::fallback_summary(&compactable);
         };
         let event_id = format!("summary:auto:{}:{provider_call_index}", prepared.run_id);
         let summary_message = CanonicalMessage {
