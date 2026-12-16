@@ -288,6 +288,13 @@ pub fn compile_context(context: &pb::RequestContext, today: &str) -> String {
             subagents.join("\n")
         ));
     }
+    let mcp_instructions = mcp_server_instructions(context);
+    if !mcp_instructions.is_empty() {
+        sections.push(format!(
+            "<mcp_instructions>\n{}\n</mcp_instructions>",
+            mcp_instructions.join("\n")
+        ));
+    }
     {
         let servers = context
             .mcp_meta_tool_options
@@ -298,12 +305,66 @@ pub fn compile_context(context: &pb::RequestContext, today: &str) -> String {
             .collect::<Vec<_>>();
         if !servers.is_empty() {
             sections.push(format!(
-                "<mcp_meta_tools>\nThe following MCP tools are available. Call a listed tool directly with CallMcpTool without calling GetMcpTools first. If a call returns an error, use it to correct the arguments or authentication and retry when appropriate.\n<mcp_meta_tool_servers>\n{}\n</mcp_meta_tool_servers>\n</mcp_meta_tools>",
+                "<mcp_meta_tools>\nThe following MCP tools are available. Call a listed tool directly with CallMcpTool when its descriptor has an inline input_schema or a readable definition_path; otherwise call GetMcpTools with the server identifier and tool name first to fetch its schema. If a call returns an error, use it to correct the arguments or authentication and retry when appropriate.\n<mcp_meta_tool_servers>\n{}\n</mcp_meta_tool_servers>\n</mcp_meta_tools>",
                 servers.join("\n")
             ));
         }
     }
     sections.join("\n\n")
+}
+
+fn mcp_server_instructions(context: &pb::RequestContext) -> Vec<String> {
+    let mut entries: Vec<(String, String, String)> = Vec::new();
+    let mut seen = HashSet::new();
+    let parts = context
+        .mcp_instructions
+        .iter()
+        .map(|server| {
+            (
+                server.server_identifier.trim(),
+                server.server_name.trim(),
+                server.instructions.trim(),
+            )
+        })
+        .filter(|(_, _, instructions)| !instructions.is_empty());
+    let descriptors = context
+        .mcp_meta_tool_options
+        .iter()
+        .flat_map(|options| &options.mcp_descriptors)
+        .filter_map(|server| {
+            let instructions = server.server_use_instructions.as_deref()?.trim();
+            (!instructions.is_empty()).then(|| {
+                (
+                    server.server_identifier.trim(),
+                    server.server_name.trim(),
+                    instructions,
+                )
+            })
+        });
+    for (identifier, name, instructions) in parts.chain(descriptors) {
+        let key = if identifier.is_empty() {
+            name
+        } else {
+            identifier
+        };
+        if !seen.insert(key.to_string()) {
+            continue;
+        }
+        let name = if name.is_empty() { key } else { name };
+        entries.push((key.to_string(), name.to_string(), instructions.to_string()));
+    }
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    entries
+        .into_iter()
+        .map(|(identifier, name, instructions)| {
+            format!(
+                "<mcp_server name=\"{}\" identifier=\"{}\">\n{}\n</mcp_server>",
+                xml(&name),
+                xml(&identifier),
+                instructions
+            )
+        })
+        .collect()
 }
 
 fn compile_mcp_descriptor(server: &pb::McpDescriptor) -> Option<String> {
@@ -616,6 +677,73 @@ mod tests {
             contents,
             ["  shared rule  ", "local only rule"],
             "IDE-sent duplicate is kept once and blank local rules are skipped"
+        );
+    }
+
+    #[test]
+    fn compile_context_renders_mcp_server_instructions_once() {
+        let instructions = "Codegraph — available (per-project; pass projectPath)";
+        let context = pb::RequestContext {
+            mcp_instructions: vec![pb::McpInstructions {
+                server_name: "codegraph".into(),
+                server_identifier: "user-codegraph".into(),
+                instructions: instructions.into(),
+            }],
+            mcp_meta_tool_options: Some(pb::McpMetaToolOptions {
+                enabled: true,
+                mcp_descriptors: vec![pb::McpDescriptor {
+                    server_name: "codegraph".into(),
+                    server_identifier: "user-codegraph".into(),
+                    server_use_instructions: Some(instructions.into()),
+                    tools: vec![pb::McpToolDescriptor {
+                        tool_name: "codegraph_explore".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+            }),
+            ..Default::default()
+        };
+
+        let compiled = compile_context(&context, "2026-12-16");
+
+        assert!(
+            compiled.contains(instructions),
+            "MCP server instructions must reach the model:\n{compiled}"
+        );
+        assert_eq!(
+            compiled.matches(instructions).count(),
+            1,
+            "MCP server instructions must not be duplicated:\n{compiled}"
+        );
+        assert!(compiled.contains("codegraph_explore"));
+    }
+
+    #[test]
+    fn compile_context_renders_descriptor_instructions_when_part_is_absent() {
+        let instructions = "Codegraph — available (per-project; pass projectPath)";
+        let context = pb::RequestContext {
+            mcp_meta_tool_options: Some(pb::McpMetaToolOptions {
+                enabled: true,
+                mcp_descriptors: vec![pb::McpDescriptor {
+                    server_name: "codegraph".into(),
+                    server_identifier: "user-codegraph".into(),
+                    server_use_instructions: Some(instructions.into()),
+                    tools: vec![pb::McpToolDescriptor {
+                        tool_name: "codegraph_explore".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+            }),
+            ..Default::default()
+        };
+
+        let compiled = compile_context(&context, "2026-12-16");
+
+        assert!(
+            compiled.contains(instructions),
+            "descriptor instructions must reach the model:\n{compiled}"
         );
     }
 
