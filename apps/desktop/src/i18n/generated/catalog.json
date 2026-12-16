@@ -880,11 +880,6 @@
       "refs": [
         {
           "file": "features/models/CursorModelEditor.tsx",
-          "line": 163,
-          "column": 49
-        },
-        {
-          "file": "features/models/CursorModelEditor.tsx",
           "line": 165,
           "column": 50
         },
@@ -2104,7 +2099,7 @@
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 81,
+          "line": 84,
           "column": 51
         }
       ]
@@ -2720,7 +2715,7 @@
       "refs": [
         {
           "file": "shell/AppLayout.tsx",
-          "line": 42,
+          "line": 45,
           "column": 47
         }
       ]
@@ -3331,7 +3326,7 @@
       "refs": [
         {
           "file": "shell/AppLayout.tsx",
-          "line": 38,
+          "line": 41,
           "column": 29
         }
       ]
@@ -3434,7 +3429,7 @@
       "refs": [
         {
           "file": "shell/AppLayout.tsx",
-          "line": 36,
+          "line": 39,
           "column": 39
         }
       ]
@@ -3489,7 +3484,7 @@
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 81,
+          "line": 84,
           "column": 62
         }
       ]
@@ -4256,12 +4251,12 @@
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 93,
+          "line": 96,
           "column": 64
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 93,
+          "line": 96,
           "column": 125
         }
       ]
@@ -5079,7 +5074,7 @@
         {
           "file": "features/models/CursorModelEditor.tsx",
           "line": 163,
-          "column": 121
+          "column": 144
         },
         {
           "file": "features/models/CursorModelEditor.tsx",
@@ -5164,7 +5159,7 @@
       "refs": [
         {
           "file": "shell/AppLayout.tsx",
-          "line": 48,
+          "line": 51,
           "column": 54
         }
       ]
@@ -5178,6 +5173,18 @@
           "file": "features/settings/CommitSettingsCard.tsx",
           "line": 149,
           "column": 15
+        }
+      ]
+    },
+    "d95710c006064f5e": {
+      "source": "留空时默认 1M；填写后作为该模型的默认 Context 档位。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/CursorModelEditor.tsx",
+          "line": 163,
+          "column": 49
         }
       ]
     },
@@ -5328,7 +5335,7 @@
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 40,
+          "line": 43,
           "column": 29
         }
       ]
@@ -5493,7 +5500,7 @@
       "refs": [
         {
           "file": "shell/AppLayout.tsx",
-          "line": 37,
+          "line": 40,
           "column": 44
         }
       ]
@@ -5931,7 +5938,7 @@
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 41,
+          "line": 44,
           "column": 46
         }
       ]
@@ -6217,7 +6224,7 @@
       "refs": [
         {
           "file": "shell/AppLayout.tsx",
-          "line": 43,
+          "line": 46,
           "column": 32
         }
       ]
