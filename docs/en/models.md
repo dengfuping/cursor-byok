@@ -27,7 +27,7 @@ Chat Completions can miss prompt caching, which costs both speed and money. Only
 | Model name | The identifier the upstream accepts; **Fetch models** reads the upstream list |
 | Display name | Shown in Cursor only; never changes the identifier sent upstream |
 | Note | Appears in Cursor's model description |
-| Context window tokens | Leave empty for the default |
+| Context window tokens | The default Context option for the model; leave empty for 1M. Other options remain selectable in Cursor |
 | Max output tokens | Leave empty for the default |
 | Reasoning / thinking effort | Use values the upstream supports |
 | Custom headers | JSON object; only fields the upstream documents |
