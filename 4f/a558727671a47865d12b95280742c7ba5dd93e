@@ -1,0 +1,24 @@
+server/src/cursor/conversation/runtime.rs
+  h_f99a5e82bb4645 38-41,444,556,627-630,637-640,651-654,674-677,692-695,738-741,787-790,801-803,864-873
+server/src/run/engine.rs
+  h_f99a5e82bb4645 101-103,389-393,1108-1112
+server/src/run/model_cycle.rs
+  h_f99a5e82bb4645 260,284-289,341-342,350
+server/src/run/tool_round.rs
+  h_f99a5e82bb4645 12-13,229-231
+server/src/store/messages.rs
+  h_f99a5e82bb4645 81-84,91-113,132-171
+server/tests/interrupt.rs
+  h_f99a5e82bb4645 425-552
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "4fa558727671a47865d12b95280742c7ba5dd93e",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}
