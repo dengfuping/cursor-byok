@@ -1,0 +1,28 @@
+apps/desktop/src/features/models/CursorModelEditor.tsx
+  h_f99a5e82bb4645 163
+apps/desktop/src/i18n/generated/catalog.json
+  h_f99a5e82bb4645 2102,2718,3329,3432,3487,4254,4259,5077,5162,5179-5190,5338,5503,5941,6227
+apps/desktop/src/i18n/locales/en-US.json
+  h_f99a5e82bb4645 358
+apps/desktop/src/i18n/locales/pt-BR.json
+  h_f99a5e82bb4645 358
+apps/desktop/src/i18n/locales/zh-CN.json
+  h_f99a5e82bb4645 358
+docs/en/models.md
+  h_f99a5e82bb4645 30
+docs/models.md
+  h_f99a5e82bb4645 30
+server/src/cursor/services/model_catalog.rs
+  h_f99a5e82bb4645 230,249-262,469,476,603,619,627,641-642,646-647,649,667,718-726,832-906
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "1f05b2210d64e0d9c74fc647403262d8f6243a50",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}
