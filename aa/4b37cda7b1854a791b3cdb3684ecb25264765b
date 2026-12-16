@@ -1,0 +1,18 @@
+server/prompt/cursor/tools.json
+  h_f99a5e82bb4645 75
+server/src/cursor/compile/context.rs
+  h_f99a5e82bb4645 291-297,308,316-369,683-749
+server/tests/prefix_stability.rs
+  h_f99a5e82bb4645 197,219,243,269,296,306
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "aa4b37cda7b1854a791b3cdb3684ecb25264765b",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}
