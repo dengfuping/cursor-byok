@@ -1,0 +1,18 @@
+server/src/run/compaction.rs
+  h_f99a5e82bb4645 26,197-218,360-375
+server/src/run/engine.rs
+  h_f99a5e82bb4645 550-552,555,559,793-797,802-812,814-830,832-896,898-900,902-934,936-937
+server/tests/compaction.rs
+  h_f99a5e82bb4645 314-403
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "784d707b718e5e89054c4fdf9c865bbf9a8675d8",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}
