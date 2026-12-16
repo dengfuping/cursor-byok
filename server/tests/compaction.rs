@@ -312,6 +312,96 @@ async fn automatic_compaction_preflights_provider_input_and_records_rebuilt_toke
 }
 
 #[tokio::test]
+async fn tool_call_markup_compaction_output_falls_back_to_durable_history() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let model = store
+        .create_model(&windowed_model("bad-summary-model", Some(100_000)))
+        .await
+        .unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(text_response(&"x".repeat(400_000), 150_000, 1_000));
+    let tool_call_markup = r#"<｜｜DSML｜｜ calls>
+<｜｜DSML｜｜ invoke name="Shell">
+<｜｜DSML｜｜ parameter name="command">git status</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>"#;
+    provider.push(text_response(tool_call_markup, 120_000, 20));
+    provider.push(text_response(tool_call_markup, 120_000, 20));
+    provider.push(text_response("continued after compaction", 20_000, 20));
+    let assets = PromptAssets::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("prompt/cursor")
+            .as_path(),
+    )
+    .unwrap();
+    let registry = TransportRegistry::new(
+        store,
+        Arc::new(provider.clone()),
+        PromptCompiler::new(assets),
+    );
+
+    let first = run(
+        &registry,
+        "bad-summary-first",
+        user_request(
+            "bad-summary-conversation",
+            "bad-summary-user-1",
+            "keep the task goal",
+            &model.model_hash,
+            None,
+        ),
+    )
+    .await;
+    let second = run(
+        &registry,
+        "bad-summary-second",
+        user_request(
+            "bad-summary-conversation",
+            "bad-summary-user-2",
+            "continue the task",
+            &model.model_hash,
+            first.checkpoints.last().cloned(),
+        ),
+    )
+    .await;
+
+    assert_eq!(second.summary_started, 1);
+    assert_eq!(second.summary_completed, 1);
+    assert_eq!(second.turn_ended, 1);
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(
+        requests[1].prompt.instructions,
+        "Summarize the conversation for the next model turn. Preserve goals, constraints, decisions, files, commands, errors, results, and unfinished work. Do not call tools or continue the transcript; describe any tool work in prose instead of repeating tool-call syntax. Return only the concise durable summary."
+    );
+    assert!(
+        requests[2]
+            .prompt
+            .instructions
+            .contains("previous reply was not a usable summary"),
+        "the retry must tell the model what went wrong"
+    );
+    let post_compaction = &requests[3].history;
+    assert!(post_compaction.iter().any(|message| match &message.content {
+        ProjectedContent::Parts(parts) => matches!(
+            parts.as_slice(),
+            [ContentPart::Text { text }] if text.starts_with("<conversation_summary>\nDurable recent conversation state:")
+        ),
+        _ => false,
+    }));
+    assert!(!post_compaction
+        .iter()
+        .any(|message| match &message.content {
+            ProjectedContent::Parts(parts) => parts.iter().any(|part| matches!(
+                part,
+                ContentPart::Text { text } if text.contains("DSML")
+            )),
+            ProjectedContent::Assistant { text, .. } => text.contains("DSML"),
+            _ => false,
+        }));
+}
+
+#[tokio::test]
 async fn incremental_preflight_uses_conversation_anchor_across_model_switch() {
     let (_directory, store) = fixtures::temp_store().await;
     let model_a = store

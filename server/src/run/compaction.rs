@@ -23,7 +23,7 @@ const FALLBACK_CHARS: usize = 12_000;
 /// the model: a 200K window keeps 20K free and a 1M window keeps 100K.
 const CONTEXT_RESERVE_DIVISOR: u64 = 10;
 pub(super) const OUTPUT_TOKENS: u64 = 4_096;
-pub(super) const INSTRUCTIONS: &str = "Summarize the conversation for the next model turn. Preserve goals, constraints, decisions, files, commands, errors, results, and unfinished work. Do not call tools. Return only the concise durable summary.";
+pub(super) const INSTRUCTIONS: &str = "Summarize the conversation for the next model turn. Preserve goals, constraints, decisions, files, commands, errors, results, and unfinished work. Do not call tools or continue the transcript; describe any tool work in prose instead of repeating tool-call syntax. Return only the concise durable summary.";
 
 /// Usable prompt budget: the window minus the proportional reserve.
 pub(super) fn context_budget(context_window: u64) -> u64 {
@@ -194,6 +194,28 @@ pub(super) fn partition(
     (compactable, retained)
 }
 
+/// Returns a model-authored summary only when it is prose rather than a
+/// continuation of the transcript's tool-call protocol.
+///
+/// Some models answer the compaction request by replaying DSML/tool-call markup
+/// from the history. Accepting that as the next turn's only context loses the
+/// task and has already sent an agent looking for its task in another chat's
+/// transcript. Reject it here so the caller can fall back to durable state.
+pub(super) fn usable_summary(text: &str) -> Option<&str> {
+    let text = text.trim();
+    const TOOL_CALL_MARKERS: &[&str] = &[
+        "DSML",
+        "<tool_call",
+        "</tool_call",
+        "<function_call",
+        "</function_call",
+    ];
+    if text.is_empty() || TOOL_CALL_MARKERS.iter().any(|marker| text.contains(marker)) {
+        return None;
+    }
+    Some(text)
+}
+
 pub(super) fn fallback_summary(messages: &[CanonicalMessage]) -> String {
     let serialized = serde_json::to_string(messages).unwrap_or_default();
     let start = serialized
@@ -333,6 +355,22 @@ mod tests {
                 calls: Vec::new(),
             },
         }
+    }
+
+    #[test]
+    fn tool_call_markup_is_not_a_usable_summary() {
+        let tool_call = r#"<｜｜DSML｜｜ calls>
+<｜｜DSML｜｜ invoke name="Shell">
+<｜｜DSML｜｜ parameter name="command">ls</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>"#;
+        assert_eq!(usable_summary(tool_call), None);
+        assert_eq!(usable_summary("  <tool_call>{}</tool_call>  "), None);
+        assert_eq!(usable_summary("   "), None);
+        assert_eq!(
+            usable_summary("  Goal: finish the merge. Next: run the gate.  "),
+            Some("Goal: finish the merge. Next: run the gate.")
+        );
     }
 
     #[test]
