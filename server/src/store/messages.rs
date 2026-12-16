@@ -78,30 +78,38 @@ impl Store {
         tx: &mut Transaction<'_, Sqlite>,
         checkpoint_id: i64,
     ) -> Result<Vec<CanonicalMessage>> {
-        let rows = sqlx::query(
-            "WITH RECURSIVE lineage(checkpoint_id, parent_checkpoint_id, depth) AS (
-                 SELECT checkpoint_id, parent_checkpoint_id, 0
-                 FROM conversation_checkpoints WHERE checkpoint_id = ?
-                 UNION ALL
-                 SELECT r.checkpoint_id, r.parent_checkpoint_id, lineage.depth + 1
-                 FROM conversation_checkpoints r
-                 JOIN lineage ON r.checkpoint_id = lineage.parent_checkpoint_id
-             )
-             SELECT m.payload_json
-             FROM lineage
-             JOIN checkpoint_messages rm ON rm.checkpoint_id = lineage.checkpoint_id
-             JOIN messages m
-               ON m.conversation_id = rm.conversation_id AND m.message_id = rm.message_id
-             ORDER BY lineage.depth DESC, rm.ordinal ASC",
-        )
-        .bind(checkpoint_id)
-        .fetch_all(&mut **tx)
-        .await?;
+        let rows = sqlx::query(LOAD_CHECKPOINT_MESSAGES_SQL)
+            .bind(checkpoint_id)
+            .fetch_all(&mut **tx)
+            .await?;
         rows.into_iter()
             .map(|row| serde_json::from_str(row.get::<&str, _>(0)).map_err(Into::into))
             .collect()
     }
 }
+
+/// Loads the Message lineage of one checkpoint in root-to-leaf order.
+///
+/// The CROSS JOIN pins `lineage` as the outer loop. Without it SQLite puts
+/// `checkpoint_messages` first and scans its whole index (every checkpoint's
+/// messages in the database) on every load. A long-lived store holds hundreds
+/// of thousands of those rows, so one load took seconds instead of milliseconds
+/// and a Run spent that time before it could even record its first message.
+pub(crate) const LOAD_CHECKPOINT_MESSAGES_SQL: &str =
+    "WITH RECURSIVE lineage(checkpoint_id, parent_checkpoint_id, depth) AS (
+         SELECT checkpoint_id, parent_checkpoint_id, 0
+         FROM conversation_checkpoints WHERE checkpoint_id = ?
+         UNION ALL
+         SELECT r.checkpoint_id, r.parent_checkpoint_id, lineage.depth + 1
+         FROM conversation_checkpoints r
+         JOIN lineage ON r.checkpoint_id = lineage.parent_checkpoint_id
+     )
+     SELECT m.payload_json
+     FROM lineage
+     CROSS JOIN checkpoint_messages rm ON rm.checkpoint_id = lineage.checkpoint_id
+     JOIN messages m
+       ON m.conversation_id = rm.conversation_id AND m.message_id = rm.message_id
+     ORDER BY lineage.depth DESC, rm.ordinal ASC";
 
 fn role_name(role: &crate::model::Role) -> &'static str {
     match role {
@@ -119,5 +127,45 @@ fn origin_name(origin: &crate::model::Origin) -> &'static str {
         crate::model::Origin::Runtime => "runtime",
         crate::model::Origin::Assistant => "assistant",
         crate::model::Origin::Tool => "tool",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A lineage load must reach checkpoint_messages through its checkpoint_id
+    /// prefix. A plan that scans `rm` walks every checkpoint's messages in the
+    /// database, not just this checkpoint's, and made each load take seconds.
+    #[tokio::test]
+    async fn checkpoint_lineage_query_searches_checkpoint_messages_by_checkpoint() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::connect(&format!(
+            "sqlite://{}",
+            directory.path().join("test.db").display()
+        ))
+        .await
+        .unwrap();
+        let plan: Vec<String> = sqlx::query(&format!(
+            "EXPLAIN QUERY PLAN {LOAD_CHECKPOINT_MESSAGES_SQL}"
+        ))
+        .bind(1_i64)
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get::<String, _>(3))
+        .collect();
+        assert!(
+            plan.iter()
+                .any(|detail| detail.contains("SEARCH rm USING INDEX")),
+            "checkpoint_messages must be searched by checkpoint_id:\n{}",
+            plan.join("\n")
+        );
+        assert!(
+            !plan.iter().any(|detail| detail.contains("SCAN rm")),
+            "checkpoint_messages must not be scanned:\n{}",
+            plan.join("\n")
+        );
     }
 }

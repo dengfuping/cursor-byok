@@ -257,7 +257,7 @@ pub async fn consume_model_cycle(
                     Err("provider emitted duplicate Usage")
                 } else if send(client, RunEvent::Usage(value)).await.is_err() {
                     return Err(failure(
-                        RunFailure::Client("client event channel closed".into()),
+                        RunFailure::Client(CLIENT_EVENT_CHANNEL_CLOSED.into()),
                         text,
                         reasoning,
                         usage,
@@ -281,12 +281,12 @@ pub async fn consume_model_cycle(
             }
         };
         if let Err(message) = result {
-            return Err(failure(
-                RunFailure::Protocol(message.into()),
-                text,
-                reasoning,
-                usage,
-            ));
+            let failure_kind = if message == CLIENT_EVENT_CHANNEL_CLOSED {
+                RunFailure::Client(message.into())
+            } else {
+                RunFailure::Protocol(message.into())
+            };
+            return Err(failure(failure_kind, text, reasoning, usage));
         }
     }
 
@@ -338,6 +338,8 @@ pub async fn consume_model_cycle(
     })
 }
 
+const CLIENT_EVENT_CHANNEL_CLOSED: &str = "client event channel closed";
+
 async fn send(
     client: &mpsc::Sender<RunEvent>,
     event: RunEvent,
@@ -345,7 +347,7 @@ async fn send(
     client
         .send(event)
         .await
-        .map_err(|_| "client event channel closed")
+        .map_err(|_| CLIENT_EVENT_CHANNEL_CLOSED)
 }
 
 async fn interrupt_cycle(

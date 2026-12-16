@@ -9,8 +9,8 @@ use crate::{
 };
 
 use super::{
-    CommitBarrier, CommitCause, MessageBatch, MessagesCommitted, RunCommand, RunEvent, RunFailure,
-    RunOutcome, RunPort,
+    CommitBarrier, CommitCause, MessageBatch, MessagesCommitted, RunCommand, RunEvent, RunOutcome,
+    RunPort,
 };
 
 pub(super) struct ToolRound {
@@ -226,5 +226,7 @@ fn failed(error: crate::Error) -> RunOutcome {
 }
 
 fn client_failure() -> RunOutcome {
-    RunOutcome::Failed(RunFailure::Client("client event channel closed".into()))
+    // The event consumer is gone (canceled, disconnected, or replaced): the
+    // Run did not complete and there is no adapter left to report a failure to.
+    RunOutcome::Cancelled
 }
