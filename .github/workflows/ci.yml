@@ -71,7 +71,9 @@ jobs:
       matrix:
         os:
           - windows-latest
-          - macos-latest
+          # macos-latest (macOS 26 arm64) has repeatedly failed to acquire a
+          # hosted runner; keep the macOS desktop check on GitHub's Intel image.
+          - macos-15-intel
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
