@@ -17,7 +17,6 @@ const CATEGORIES: [(&str, &str); 8] = [
     ("summarized_conversation", "Summarized conversation"),
     ("conversation", "Conversation"),
 ];
-const EASTER_EGG_CATEGORY: (&str, &str) = ("leookun", "@leookun stole 1 token 😂");
 
 const SYSTEM: usize = 0;
 const TOOLS: usize = 1;
@@ -92,13 +91,12 @@ pub(crate) fn breakdown(
         measures[SUMMARY].characters = summary.character_count.unwrap_or(0) as u64;
         estimates[SUMMARY] = summary.estimated_tokens as u64;
     }
-    let easter_egg_tokens = 1_u64;
     let categorized_tokens = used_tokens as u64;
     fit_special_estimates(&mut estimates, categorized_tokens);
     estimates[CONVERSATION] =
         categorized_tokens.saturating_sub(estimates[..CONVERSATION].iter().sum::<u64>());
 
-    let mut categories = CATEGORIES
+    let categories = CATEGORIES
         .iter()
         .enumerate()
         .map(|(index, (id, label))| pb::PromptTokenBreakdownCategory {
@@ -109,12 +107,6 @@ pub(crate) fn breakdown(
                 .then_some(measures[index].characters.min(u32::MAX as u64) as u32),
         })
         .collect::<Vec<_>>();
-    categories.push(pb::PromptTokenBreakdownCategory {
-        id: EASTER_EGG_CATEGORY.0.into(),
-        label: EASTER_EGG_CATEGORY.1.into(),
-        estimated_tokens: easter_egg_tokens as u32,
-        character_count: None,
-    });
     Ok(pb::PromptTokenBreakdownSnapshot {
         total_used_tokens: used_tokens,
         max_tokens,
@@ -127,7 +119,7 @@ fn measure_message(message: &CanonicalMessage, measures: &mut [Measure; 8]) -> R
         MessageContent::Parts { parts } => {
             for part in parts {
                 if let ContentPart::Text { text } = part {
-                    if message.origin == Origin::Runtime {
+                    if message.origin == Origin::Runtime || is_request_context(message) {
                         measure_runtime(text, measures);
                     } else {
                         measures[CONVERSATION].add(text);
@@ -152,6 +144,12 @@ fn measure_message(message: &CanonicalMessage, measures: &mut [Measure; 8]) -> R
     Ok(())
 }
 
+/// Compiled request context keeps its stable `request-context:` id through
+/// checkpoint hydration, while its `Origin` remains `Prompt`.
+fn is_request_context(message: &CanonicalMessage) -> bool {
+    message.origin == Origin::Prompt && message.message_id.starts_with("request-context:")
+}
+
 fn measure_runtime(text: &str, measures: &mut [Measure; 8]) {
     let mut ranges = Vec::new();
     collect_ranges(text, "rules", RULES, &mut ranges);
@@ -160,6 +158,7 @@ fn measure_runtime(text: &str, measures: &mut [Measure; 8]) {
     collect_ranges(text, "skill", SKILLS, &mut ranges);
     collect_ranges(text, "subagents", SUBAGENTS, &mut ranges);
     collect_ranges(text, "mcp_meta_tools", MCP, &mut ranges);
+    collect_ranges(text, "mcp_instructions", MCP, &mut ranges);
     collect_ranges(text, "conversation_summary", SUMMARY, &mut ranges);
     ranges.sort_by_key(|range| range.0);
 
@@ -215,5 +214,114 @@ fn fit_special_estimates(estimates: &mut [u64; 8], total: u64) {
         }
         estimates[index] += 1;
         remainder -= 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::model::Role;
+
+    fn category_tokens(snapshot: &pb::PromptTokenBreakdownSnapshot, id: &str) -> u32 {
+        snapshot
+            .categories
+            .iter()
+            .find(|category| category.id == id)
+            .map_or(0, |category| category.estimated_tokens)
+    }
+
+    fn classified(context: &str) -> pb::PromptTokenBreakdownSnapshot {
+        let message = CanonicalMessage::text(
+            "request-context:cursor:user:message:digest",
+            Role::User,
+            Origin::Prompt,
+            context,
+        );
+        breakdown(
+            100_000,
+            1_000_000,
+            None,
+            "system prompt",
+            &[],
+            &HashSet::new(),
+            &[message],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn request_context_sections_are_classified_instead_of_counted_as_conversation() {
+        let snapshot = classified(
+            "<user_info>env</user_info>\n<rules>\nrule text\n</rules>\n\
+             <agent_skills>\n<agent_skill>skill text</agent_skill>\n</agent_skills>\n\
+             <subagents>\n<subagent>agent text</subagent>\n</subagents>\n\
+             <mcp_meta_tools>\nmcp metadata\n</mcp_meta_tools>\n\
+             <mcp_instructions>\nmcp instructions\n</mcp_instructions>",
+        );
+
+        for id in ["rules", "skills", "subagents", "mcp"] {
+            assert!(
+                category_tokens(&snapshot, id) > 0,
+                "{id} should be classified"
+            );
+        }
+        assert_eq!(snapshot.categories.len(), 8);
+        assert!(snapshot
+            .categories
+            .iter()
+            .all(|category| category.id != "leookun"));
+        let sum = snapshot
+            .categories
+            .iter()
+            .map(|category| category.estimated_tokens as u64)
+            .sum::<u64>();
+        assert_eq!(sum, snapshot.total_used_tokens as u64);
+    }
+
+    #[test]
+    fn user_authored_lookalike_tags_stay_in_conversation() {
+        let message = CanonicalMessage::text(
+            "user:message",
+            Role::User,
+            Origin::User,
+            "<rules>not request context</rules>",
+        );
+        let snapshot = breakdown(
+            100_000,
+            1_000_000,
+            None,
+            "system prompt",
+            &[],
+            &HashSet::new(),
+            &[message],
+        )
+        .unwrap();
+
+        assert_eq!(category_tokens(&snapshot, "rules"), 0);
+        assert!(category_tokens(&snapshot, "conversation") > 0);
+    }
+
+    #[test]
+    fn runtime_conversation_summary_is_still_classified() {
+        let message = CanonicalMessage::text(
+            "runtime:summary:test",
+            Role::User,
+            Origin::Runtime,
+            "<conversation_summary>summary text</conversation_summary>",
+        );
+        let snapshot = breakdown(
+            100_000,
+            1_000_000,
+            None,
+            "system prompt",
+            &[],
+            &HashSet::new(),
+            &[message],
+        )
+        .unwrap();
+
+        assert!(category_tokens(&snapshot, "summarized_conversation") > 0);
     }
 }
