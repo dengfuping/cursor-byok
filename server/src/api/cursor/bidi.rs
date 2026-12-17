@@ -305,12 +305,36 @@ pub async fn handle_inference(
             );
             hub.cancel_invocation(request_id, &frame.invocation_id)
                 .await;
+            // The agent host only classifies a stop as intentional (and therefore
+            // keeps the text it already received) when the invocation ends with
+            // `Canceled` and this exact message.
+            hub.publish(
+                request_id,
+                &pb::RunInferenceServerMessage {
+                    message: Some(Server::InvocationEnd(pb::RunInferenceInvocationEnd {
+                        invocation_id: frame.invocation_id.clone(),
+                        error: Some(pb::RunInferenceInvocationError {
+                            code: CONNECT_CANCELED,
+                            message: USER_ABORTED_REQUEST.into(),
+                            ..Default::default()
+                        }),
+                        delta_refused: None,
+                    })),
+                },
+            )
+            .await?;
+            hub.detach(request_id).await;
         }
         inference::Frame::Heartbeat => {}
         inference::Frame::Other(kind) => tracing::debug!(request_id, frame = kind),
     }
     Ok(())
 }
+
+/// Connect status code the agent host reads as `Canceled`.
+const CONNECT_CANCELED: i32 = 1;
+/// Message that makes the agent host treat the end as a user abort.
+const USER_ABORTED_REQUEST: &str = "User aborted request";
 
 /// Prompt family the agent host should build for, derived from the model id.
 ///

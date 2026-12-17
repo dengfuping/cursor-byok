@@ -144,15 +144,19 @@ pub async fn run(
         );
     }
     publish(&hub, request_id, &invocation_id, text_response("", true)).await;
-    // The agent host persists the assistant message from `response_info`; without
-    // it a turn that is stopped half way keeps nothing.
-    publish(
-        &hub,
-        request_id,
-        &invocation_id,
-        response_info_response(&invocation_id, &config.model_id, &text),
-    )
-    .await;
+    // The agent host rebuilds the assistant message from `response_info`: text
+    // plus `assistant_part_order`. With empty text the parts do not line up and
+    // the client replaces what it streamed with an empty message, so an
+    // invocation that produced nothing must not send one.
+    if !text.is_empty() {
+        publish(
+            &hub,
+            request_id,
+            &invocation_id,
+            response_info_response(&invocation_id, &config.model_id, &text),
+        )
+        .await;
+    }
     publish(
         &hub,
         request_id,

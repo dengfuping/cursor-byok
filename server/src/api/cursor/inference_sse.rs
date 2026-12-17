@@ -29,6 +29,10 @@ impl Drop for StreamGuard {
     fn drop(&mut self) {
         let hub = self.hub.clone();
         let request_id = self.request_id.clone();
+        tracing::info!(
+            request_id = self.request_id,
+            "agent host stopped reading RunInferenceSSE"
+        );
         tokio::spawn(async move { hub.cancel_request(&request_id).await });
     }
 }
