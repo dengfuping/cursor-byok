@@ -98,6 +98,9 @@ impl RunEngine {
         cancellation: &CancellationToken,
     ) -> (RunOutcome, Option<Usage>) {
         let mut usage = None;
+        if cancellation.is_cancelled() {
+            return (RunOutcome::Cancelled, usage);
+        }
         let mut context_usage_anchor = match self
             .store
             .latest_context_usage(prepared.conversation_id.as_str())
@@ -381,6 +384,11 @@ impl RunEngine {
                         }
                         if cancellation.is_cancelled() {
                             let _ = emit(client, RunEvent::CycleInterrupted).await;
+                            return (RunOutcome::Cancelled, usage);
+                        }
+                        if matches!(&cycle_failure.failure, RunFailure::Client(_)) {
+                            // The client event channel closed; there is no
+                            // adapter left to report a failure to.
                             return (RunOutcome::Cancelled, usage);
                         }
                         // The estimate that cleared the compaction check can
@@ -1097,7 +1105,11 @@ pub(super) async fn emit(client: &RunPort, event: RunEvent) -> Result<(), ()> {
 }
 
 pub(super) fn client_failure() -> RunOutcome {
-    RunOutcome::Failed(RunFailure::Client("client event channel closed".into()))
+    // A closed client event channel means the adapter that consumes Run events
+    // is gone: the client canceled, disconnected, or was replaced. There is
+    // nobody left to report a failure to, and the Run did not complete, so it
+    // ends cancelled instead of recording a failed Run.
+    RunOutcome::Cancelled
 }
 
 fn failure_message(failure: &RunFailure) -> String {

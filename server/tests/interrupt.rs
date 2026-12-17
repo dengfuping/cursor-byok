@@ -423,6 +423,134 @@ async fn runtime_cancel_action_aborts_active_exec_before_canceled_end_stream() {
 }
 
 #[tokio::test]
+async fn cancel_action_during_preparation_cancels_the_generation_without_starting_a_run() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let provider = fake_provider::FakeProvider::default();
+    let assets = PromptAssets::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("prompt/cursor")
+            .as_path(),
+    )
+    .unwrap();
+    let registry = TransportRegistry::new(
+        store.clone(),
+        Arc::new(provider.clone()),
+        PromptCompiler::new(assets),
+    );
+    let handle = registry
+        .get_or_create("cancel-during-prepare")
+        .await
+        .unwrap();
+    let mut output = handle.subscribe();
+
+    let mut request = client_run_for(
+        "cancel-during-prepare",
+        "cancel-during-prepare-conversation",
+    );
+    let Some(pb::agent_client_message::Message::RunRequest(run)) = &mut request.message else {
+        panic!("client_run_for did not build a RunRequest")
+    };
+    run.action.as_mut().unwrap().request_context_parts = Some(pb::RequestContextPartReferences {
+        rules_blob_id: vec![0x5a; 32],
+        rules_byte_length: 1,
+        ..Default::default()
+    });
+    handle
+        .command(TransportCommand::Append {
+            seqno: 0,
+            message: Box::new(request),
+        })
+        .await
+        .unwrap();
+
+    // The missing context blob makes prepare wait for a client reply.
+    loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), output.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
+        assert_eq!(flags & connect::END_STREAM_FLAG, 0);
+        let server = pb::AgentServerMessage::decode(payload).unwrap();
+        if let Some(pb::agent_server_message::Message::ExecServerMessage(exec)) = server.message {
+            if matches!(
+                exec.message.as_ref(),
+                Some(pb::exec_server_message::Message::RequestContextArgs(_))
+            ) {
+                break;
+            }
+        }
+    }
+
+    handle
+        .command(TransportCommand::Append {
+            seqno: 1,
+            message: Box::new(runtime_cancel_action()),
+        })
+        .await
+        .unwrap();
+
+    loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), output.recv())
+            .await
+            .unwrap()
+            .expect("RunSSE closed without a canceled EndStream");
+        let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
+        if flags & connect::END_STREAM_FLAG != 0 {
+            let json: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+            assert_eq!(json["error"]["code"], "canceled");
+            break;
+        }
+    }
+    assert!(
+        provider.requests().is_empty(),
+        "a cancelled generation must not reach the provider"
+    );
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM runs")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(runs, 0, "cancelled-before-claim must not record a run");
+    assert_eq!(output.recv().await, None);
+}
+
+#[tokio::test]
+async fn a_closed_client_event_channel_ends_the_run_as_cancelled() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let conversation_id = ConversationId::new("closed-events-conversation");
+    let base_checkpoint_id = store.ensure_conversation(&conversation_id).await.unwrap();
+    let prepared = PreparedRun {
+        run_id: RunId::new("closed-events-run"),
+        cursor_request_id: None,
+        conversation_id,
+        kind: RunKind::Root,
+        model: ModelSpec::new("model"),
+        prompt: PromptSpec {
+            instructions: String::new(),
+            tools: Vec::new(),
+        },
+        initial_messages: vec![fixtures::user("closed-events-message", "hello")],
+        action: RunAction::Start,
+        base_checkpoint_id,
+    };
+    let (port, session, handle) = run::channel(prepared.run_id.clone(), 32);
+    drop(session);
+    let outcome = RunEngine::new(
+        store.clone(),
+        Arc::new(fake_provider::FakeProvider::default()),
+    )
+    .run(prepared, port, handle.cancellation())
+    .await;
+    assert_eq!(outcome, RunOutcome::Cancelled);
+    let status: String = sqlx::query_scalar("SELECT status FROM runs WHERE run_id = ?")
+        .bind("closed-events-run")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(status, "cancelled");
+}
+
+#[tokio::test]
 async fn queued_user_message_after_turn_ended_starts_the_next_turn() {
     let (_directory, store) = fixtures::temp_store().await;
     let provider = fake_provider::FakeProvider::default();

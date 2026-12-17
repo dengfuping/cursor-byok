@@ -35,6 +35,10 @@ struct RunGeneration {
     id: u64,
     request: pb::AgentRunRequest,
     superseded: CancellationToken,
+    /// CancelAction for this generation. Unlike `run.cancel()` it also exists
+    /// before the Run is created, so a cancel that arrives while the request is
+    /// still being prepared is not lost.
+    cancelled: CancellationToken,
     finished: CancellationToken,
     run: Arc<parking_lot::Mutex<Option<RunHandle>>>,
     results: ToolResultSender,
@@ -437,6 +441,7 @@ impl ConversationRuntime {
                                         }
                                         Some(pb::conversation_action::Action::CancelAction(_)) => {
                                             if let Some(generation) = current.as_ref() {
+                                                generation.cancelled.cancel();
                                                 if let Some(run) = generation.run.lock().clone() {
                                                     run.cancel();
                                                 }
@@ -548,6 +553,7 @@ async fn start_generation(
         id: *next_generation,
         request: request.clone(),
         superseded: CancellationToken::new(),
+        cancelled: CancellationToken::new(),
         finished: CancellationToken::new(),
         run: Arc::new(parking_lot::Mutex::new(None)),
         results,
@@ -618,10 +624,18 @@ fn spawn_run_request(
             tokio::select! {
                 biased;
                 _ = generation.superseded.cancelled() => return,
+                _ = generation.cancelled.cancelled() => {
+                    finish_cancelled_generation(&handle, &generation).await;
+                    return;
+                }
                 _ = previous_finished.cancelled() => {}
             }
         }
         if generation.superseded.is_cancelled() {
+            return;
+        }
+        if generation.cancelled.is_cancelled() {
+            finish_cancelled_generation(&handle, &generation).await;
             return;
         }
 
@@ -634,6 +648,10 @@ fn spawn_run_request(
         let prepared = tokio::select! {
             biased;
             _ = generation.superseded.cancelled() => return,
+            _ = generation.cancelled.cancelled() => {
+                finish_cancelled_generation(&handle, &generation).await;
+                return;
+            }
             prepared = compile::prepare(
                 handle.request_id(),
                 &request,
@@ -653,6 +671,10 @@ fn spawn_run_request(
                 if generation.superseded.is_cancelled() {
                     return;
                 }
+                if generation.cancelled.is_cancelled() {
+                    finish_cancelled_generation(&handle, &generation).await;
+                    return;
+                }
                 tracing::error!(
                     request_id = handle.request_id(),
                     %error,
@@ -667,6 +689,10 @@ fn spawn_run_request(
                 return;
             }
         };
+        if generation.cancelled.is_cancelled() {
+            finish_cancelled_generation(&handle, &generation).await;
+            return;
+        }
         checkpoint.configure(
             prepared.model.model_id.clone(),
             prepared.model.context_window_tokens,
@@ -709,6 +735,10 @@ fn spawn_run_request(
                     tokio::select! {
                         biased;
                         _ = generation.superseded.cancelled() => return,
+                        _ = generation.cancelled.cancelled() => {
+                            finish_cancelled_generation(&handle, &generation).await;
+                            return;
+                        }
                         _ = registry.wait_until_idle(&prepared.conversation_id) => {}
                     }
                     if let Ok(checkpoint) = dependencies
@@ -754,6 +784,10 @@ fn spawn_run_request(
         if generation.superseded.is_cancelled() {
             return;
         }
+        if generation.cancelled.is_cancelled() {
+            finish_cancelled_generation(&handle, &generation).await;
+            return;
+        }
 
         let run_id = prepared.run_id.clone();
         let conversation_id = prepared.conversation_id.clone();
@@ -763,6 +797,9 @@ fn spawn_run_request(
             run_handle.cancel();
             *generation.run.lock() = None;
             return;
+        }
+        if generation.cancelled.is_cancelled() {
+            run_handle.cancel();
         }
         registry
             .activate(conversation_id.clone(), run_id.clone(), run_handle.clone())
@@ -822,6 +859,16 @@ fn spawn_run_request(
                 .await;
         }
     });
+}
+
+/// Ends the generation's turn as cancelled before any Run exists.
+async fn finish_cancelled_generation(handle: &TransportHandle, generation: &RunGeneration) {
+    let _ = handle
+        .command(TransportCommand::RunFinished {
+            generation: generation.id,
+            finish: RunFinish::Transport(TransportFinish::Cancelled),
+        })
+        .await;
 }
 
 fn runtime_action_name(action: &pb::conversation_action::Action) -> &'static str {
