@@ -1,26 +1,25 @@
 //! Runs `aiserver.v1.InferenceService` invocations against configured providers.
 //!
 //! The agent host sends the whole model request in `invoke_model` (messages plus
-//! tool definitions) and expects the answer as `invocation_response` frames, so
-//! this path maps that request onto the same provider adapters the `agent.v1`
-//! loop uses and streams the events back.
+//! tool definitions) and expects the answer as `invocation_response` frames.
+//! Request projection lives in `inference/request.rs`; stream encoding and the
+//! canonical `response_info` live in `inference/response.rs`.
 use std::sync::Arc;
-
-use futures_util::StreamExt;
 
 use crate::{
     cursor::{protocol::proto::inference::v1 as pb, transport::InferenceHub},
-    model::{
-        ContentPart, ModelInvocation, ModelRequest, ModelSpec, ProjectedContent, ProjectedMessage,
-        PromptSpec, Role,
-    },
-    provider::{ModelEvent, Provider},
+    model::{ModelInvocation, ModelSpec},
+    provider::Provider,
     store::Store,
     Error, Result,
 };
 
 use pb::inference_stream_response::Response;
 use pb::run_inference_server_message::Message as Server;
+
+mod request;
+mod response;
+mod values;
 
 /// One model call requested by the agent host.
 pub struct Invocation {
@@ -29,6 +28,8 @@ pub struct Invocation {
     pub conversation_id: String,
     /// Model named in `run_ready`; `invoke_model` carries no model of its own.
     pub resolved_model: Option<String>,
+    /// Requested model from the run handshake, including context and reasoning parameters.
+    pub requested_model: Option<pb::InferenceRequestedModel>,
     pub request: pb::InferenceStreamRequest,
 }
 
@@ -45,14 +46,8 @@ pub async fn run(
     // The agent host asks for `default` when the conversation has no explicit
     // model; BYOK answers with the first configured model, exactly the one the
     // desktop app lists first.
-    let config = match store.model(&model_id).await? {
+    let config = match resolve_config(&store, &model_id).await? {
         Some(config) => config,
-        None if model_id == "default" => store
-            .models()
-            .await?
-            .into_iter()
-            .next()
-            .ok_or_else(|| Error::Config("no BYOK model is configured".into()))?,
         None => return Err(Error::Protocol(format!("unknown BYOK model: {model_id}"))),
     };
     tracing::info!(
@@ -65,17 +60,13 @@ pub async fn run(
     let mut model = ModelSpec::new(config.model_hash.clone());
     config.configure(&mut model);
 
-    let (instructions, history) = convert_messages(&invocation.request.messages);
-    let request = ModelRequest {
-        prompt: PromptSpec {
-            instructions,
-            // Tool definitions are mapped once tool calls are implemented; with
-            // none advertised the model answers with text only.
-            tools: Vec::new(),
-        },
+    let request = request::build_model_request(
+        &invocation.request,
         model,
-        history,
-    };
+        config.provider_type(),
+        invocation.requested_model.as_ref(),
+    )?;
+    let context_window_tokens = request.model.context_window_tokens;
     let model_invocation = ModelInvocation {
         call_id: invocation.invocation_id.clone(),
         run_id: invocation.request_id.clone(),
@@ -84,98 +75,234 @@ pub async fn run(
         request,
     };
 
-    let request_id = invocation.request_id.as_str();
-    let invocation_id = invocation.invocation_id.clone();
-    let cancellation = hub.register_invocation(request_id, &invocation_id).await;
-    publish(
-        &hub,
-        request_id,
-        &invocation_id,
-        invocation_id_response(&invocation_id),
-    )
-    .await;
+    let request_id = invocation.request_id;
+    let invocation_id = invocation.invocation_id;
+    let cancellation = hub.register_invocation(&request_id, &invocation_id).await;
+    publish_invocation_id(&hub, &request_id, &invocation_id).await;
 
-    let mut stream = provider.stream(model_invocation, cancellation.clone());
-    let mut completion_tokens = 0_i32;
-    let mut prompt_tokens = 0_i32;
-    let mut text = String::new();
-    while let Some(event) = stream.next().await {
-        match event {
-            Ok(ModelEvent::TextDelta(delta)) => {
-                completion_tokens += estimate_tokens(&delta);
-                text.push_str(&delta);
-                publish(
-                    &hub,
-                    request_id,
-                    &invocation_id,
-                    text_response(&delta, false),
-                )
-                .await;
+    let stream = provider.stream(model_invocation, cancellation.clone());
+    response::consume(
+        stream,
+        hub,
+        request_id,
+        invocation_id,
+        config.model_id,
+        context_window_tokens,
+        cancellation,
+    )
+    .await
+}
+
+/// Decodes the `InferenceStreamRequest` of an invoke_model frame, including a
+/// gzip-compressed body when the client selects it from the advertised encodings.
+pub fn decode_invoke_request(
+    invoke: &pb::RunInferenceInvokeModel,
+) -> Result<Option<pb::InferenceStreamRequest>> {
+    if let Some(request) = &invoke.request {
+        return Ok(Some(request.clone()));
+    }
+    let Some(compressed) = &invoke.compressed_request else {
+        return Ok(None);
+    };
+    let encoding = pb::RunInferenceRequestEncoding::try_from(compressed.encoding)
+        .unwrap_or(pb::RunInferenceRequestEncoding::Unspecified);
+    const MAX_DECODED_BYTES: usize = 16 * 1024 * 1024;
+    if compressed.decoded_size as usize > MAX_DECODED_BYTES {
+        return Err(Error::Protocol(
+            "compressed inference request is too large".into(),
+        ));
+    }
+    let bytes = match encoding {
+        pb::RunInferenceRequestEncoding::Gzip => {
+            use std::io::Read;
+            let mut output = Vec::with_capacity(compressed.decoded_size as usize);
+            flate2::read::GzDecoder::new(compressed.data.as_slice())
+                .take(MAX_DECODED_BYTES as u64 + 1)
+                .read_to_end(&mut output)
+                .map_err(|error| {
+                    Error::Protocol(format!("invalid gzip inference request: {error}"))
+                })?;
+            if output.len() > MAX_DECODED_BYTES {
+                return Err(Error::Protocol(
+                    "compressed inference request is too large".into(),
+                ));
             }
-            Ok(ModelEvent::ThinkingDelta(text)) => {
-                publish(&hub, request_id, &invocation_id, thinking_response(&text)).await;
-            }
-            Ok(ModelEvent::Usage(usage)) => {
-                prompt_tokens = usage.input_tokens.unwrap_or_default() as i32;
-                completion_tokens = usage.output_tokens.unwrap_or_default() as i32;
-            }
-            Ok(ModelEvent::Done(_)) => break,
-            Ok(_) => {}
-            Err(error) => {
-                publish(
-                    &hub,
-                    request_id,
-                    &invocation_id,
-                    error_response(&error.to_string()),
-                )
-                .await;
-                return Err(error);
-            }
+            output
+        }
+        pb::RunInferenceRequestEncoding::Zstd => {
+            return Err(Error::Protocol(
+                "zstd inference request compression is not supported".into(),
+            ));
+        }
+        pb::RunInferenceRequestEncoding::Unspecified => {
+            return Err(Error::Protocol(
+                "compressed inference request has no encoding".into(),
+            ));
+        }
+    };
+    use prost::Message;
+    let request = pb::InferenceStreamRequest::decode(bytes.as_slice()).map_err(|error| {
+        Error::Protocol(format!("invalid compressed inference request: {error}"))
+    })?;
+    Ok(Some(request))
+}
+
+pub(crate) async fn resolve_config(
+    store: &Store,
+    model_id: &str,
+) -> Result<Option<crate::model::ModelConfig>> {
+    if !model_id.is_empty() && model_id != "default" {
+        return store.model(model_id).await;
+    }
+    Ok(store.models().await?.into_iter().next())
+}
+
+/// Builds the handshake the client uses for prompt shaping and context handling.
+pub fn run_ready(
+    _request: &pb::RunInferenceRunRequest,
+    resolved: Option<&pb::InferenceRequestedModel>,
+    config: Option<&crate::model::ModelConfig>,
+) -> pb::RunInferenceRunReady {
+    let context_window = context_window(resolved, config);
+    let vendor = model_vendor(resolved, config);
+    let model_name = config
+        .map(|config| config.model_id.clone())
+        .or_else(|| resolved.map(|model| model.model_id.clone()))
+        .unwrap_or_default();
+    let lower = model_name.to_ascii_lowercase();
+    let is_claude = vendor == "anthropic";
+    let is_gpt = lower.contains("gpt") || lower.contains("codex");
+    let flavor = if is_claude {
+        "anthropic-explicit"
+    } else if is_gpt {
+        "openai-compact"
+    } else {
+        "generic"
+    };
+    pb::RunInferenceRunReady {
+        resolved_model: resolved.cloned(),
+        supports_self_summary: true,
+        self_summary_flavor: Some(flavor.into()),
+        self_summary_include_transcript: true,
+        routed_model_display_name: config.map(|config| config.display_name.clone()),
+        prompt_model_metadata: Some(pb::RunInferencePromptModelMetadata {
+            vendor: vendor.into(),
+            prompt_version: "cursor-0226".into(),
+            is_claude_4x: is_claude,
+            is_gpt5_family: is_gpt,
+            agent_token_limit: context_window.and_then(|value| i32::try_from(value).ok()),
+            self_identity_name: "Cursor".into(),
+            ..Default::default()
+        }),
+        summarization: summarization_config(resolved, context_window),
+        accepts_client_heartbeat: true,
+        accepts_agent_events: true,
+        accepts_aborted_finish: true,
+        accepts_subagent_model_resolution: true,
+        // Transport optimizations (delta invocations / delta base seeds / speculative
+        // prefill / client timing telemetry / tool-call event batches) stay unset: the
+        // client then falls back to full invocations and never enters those paths.
+        request_compression: Some(pb::RunInferenceRequestCompression {
+            encodings: vec![pb::RunInferenceRequestEncoding::Gzip as i32],
+            max_decoded_bytes: 16 * 1024 * 1024,
+            treatment_percent: 100,
+        }),
+        ..Default::default()
+    }
+}
+
+fn context_window(
+    resolved: Option<&pb::InferenceRequestedModel>,
+    config: Option<&crate::model::ModelConfig>,
+) -> Option<u64> {
+    resolved
+        .and_then(|model| {
+            model
+                .parameters
+                .iter()
+                .find(|parameter| parameter.id == "context")
+                .and_then(|parameter| crate::model::parse_token_count(&parameter.value))
+        })
+        .or_else(|| config.and_then(|config| config.context_window_tokens))
+}
+
+fn model_vendor(
+    resolved: Option<&pb::InferenceRequestedModel>,
+    config: Option<&crate::model::ModelConfig>,
+) -> &'static str {
+    if let Some(config) = config {
+        if config.provider_type() == crate::model::ProviderType::Anthropic {
+            return "anthropic";
         }
     }
+    let name = resolved
+        .map(|model| model.model_id.as_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if name.contains("claude") || name.contains("sonnet") || name.contains("opus") {
+        "anthropic"
+    } else if name.contains("gemini") {
+        "google"
+    } else {
+        "openai"
+    }
+}
 
-    // A cancelled invocation still ends cleanly: the agent host keeps the text it
-    // already received instead of discarding the turn as a transport failure.
-    if cancellation.is_cancelled() {
-        tracing::info!(
-            request_id,
-            invocation_id,
-            "run inference invocation cancelled"
-        );
+fn summarization_config(
+    resolved: Option<&pb::InferenceRequestedModel>,
+    context_window: Option<u64>,
+) -> Option<pb::RunInferenceSummarizationConfig> {
+    let model = resolved?.clone();
+    const SCALE_WINDOW: u64 = 1_000_000;
+    const DEFAULT_CHARS: u64 = 2_800_000;
+    let chars = match context_window {
+        Some(window) if window > 0 && window < SCALE_WINDOW => {
+            DEFAULT_CHARS.saturating_mul(window) / SCALE_WINDOW
+        }
+        _ => DEFAULT_CHARS,
+    };
+    Some(pb::RunInferenceSummarizationConfig {
+        model: Some(model),
+        is_fallback_to_main_model: true,
+        max_prompt_chars: i32::try_from(chars).unwrap_or(i32::MAX),
+        background: Some(pb::RunInferenceBackgroundSummarizationConfig {
+            unused_tokens_threshold_to_start: Some(10_000),
+            unused_percent_tokens_threshold_to_start: Some(0.1),
+            unused_tokens_threshold_to_persist: Some(10_000),
+            unused_percent_tokens_threshold_to_persist: Some(0.1),
+            require_trigger_threshold_for_mid_loop_persist: true,
+            discard_on_error: true,
+        }),
+    })
+}
+
+pub fn resolve_subagent_models(
+    request: &pb::RunInferenceResolveSubagentModels,
+    models: &[crate::model::ModelConfig],
+) -> pb::RunInferenceSubagentModelsResolved {
+    let resolved = request
+        .requested_models
+        .iter()
+        .map(|requested| {
+            let resolved = models
+                .iter()
+                .find(|model| {
+                    model.model_hash == *requested
+                        || model.model_id == *requested
+                        || model.display_name == *requested
+                })
+                .map(|model| model.model_hash.clone());
+            pb::RunInferenceResolvedSubagentModel {
+                requested: requested.clone(),
+                resolved_slug: resolved,
+                policy: None,
+            }
+        })
+        .collect();
+    pb::RunInferenceSubagentModelsResolved {
+        resolution_id: request.resolution_id.clone(),
+        models: resolved,
     }
-    publish(&hub, request_id, &invocation_id, text_response("", true)).await;
-    // The agent host rebuilds the assistant message from `response_info`: text
-    // plus `assistant_part_order`. With empty text the parts do not line up and
-    // the client replaces what it streamed with an empty message, so an
-    // invocation that produced nothing must not send one.
-    if !text.is_empty() {
-        publish(
-            &hub,
-            request_id,
-            &invocation_id,
-            response_info_response(&invocation_id, &config.model_id, &text),
-        )
-        .await;
-    }
-    publish(
-        &hub,
-        request_id,
-        &invocation_id,
-        usage_response(prompt_tokens, completion_tokens),
-    )
-    .await;
-    hub.publish(
-        request_id,
-        &pb::RunInferenceServerMessage {
-            message: Some(Server::InvocationEnd(pb::RunInferenceInvocationEnd {
-                invocation_id,
-                error: None,
-                delta_refused: None,
-            })),
-        },
-    )
-    .await?;
-    Ok(())
 }
 
 fn requested_model(request: &pb::InferenceStreamRequest) -> Option<String> {
@@ -192,86 +319,13 @@ fn requested_model(request: &pb::InferenceStreamRequest) -> Option<String> {
         })
 }
 
-/// Splits the client's messages into system instructions and provider history.
-fn convert_messages(messages: &[pb::InferenceCoreMessage]) -> (String, Vec<ProjectedMessage>) {
-    let mut instructions = String::new();
-    let mut history = Vec::new();
-    for (index, message) in messages.iter().enumerate() {
-        let role = pb::InferenceMessageRole::try_from(message.role).unwrap_or_default();
-        let text = message_text(message);
-        match role {
-            pb::InferenceMessageRole::System => {
-                if !text.is_empty() {
-                    if !instructions.is_empty() {
-                        instructions.push_str("\n\n");
-                    }
-                    instructions.push_str(&text);
-                }
-            }
-            pb::InferenceMessageRole::Assistant => history.push(ProjectedMessage {
-                message_id: format!("inference:{index}"),
-                role: Role::Assistant,
-                content: ProjectedContent::Assistant {
-                    text,
-                    thinking: String::new(),
-                    replay_state: None,
-                    calls: Vec::new(),
-                },
-            }),
-            pb::InferenceMessageRole::Tool => history.push(ProjectedMessage {
-                message_id: format!("inference:{index}"),
-                role: Role::Tool,
-                content: ProjectedContent::Parts(vec![ContentPart::Text { text }]),
-            }),
-            pb::InferenceMessageRole::User | pb::InferenceMessageRole::Unspecified => {
-                history.push(ProjectedMessage {
-                    message_id: format!("inference:{index}"),
-                    role: Role::User,
-                    content: ProjectedContent::Parts(vec![ContentPart::Text { text }]),
-                })
-            }
-        }
-    }
-    (instructions, history)
-}
-
-fn message_text(message: &pb::InferenceCoreMessage) -> String {
-    use pb::inference_core_message::Content;
-
-    match message.content.as_ref() {
-        Some(Content::Text(text)) => text.clone(),
-        Some(Content::Parts(parts)) => parts
-            .parts
-            .iter()
-            .filter_map(|part| match part.part.as_ref() {
-                Some(pb::inference_content_part::Part::Text(text)) => Some(text.text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join(""),
-        Some(Content::ToolContent(content)) => content
-            .parts
-            .iter()
-            .map(|part| match part.result.as_ref() {
-                Some(value) => format!("{}: {value:?}", part.tool_name),
-                None => part.tool_name.clone(),
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        None => message.assistant_text_parts.join(""),
-    }
-}
-
-fn estimate_tokens(text: &str) -> i32 {
-    (text.chars().count() / 4).max(1) as i32
-}
-
-async fn publish(
-    hub: &InferenceHub,
-    request_id: &str,
-    invocation_id: &str,
-    response: pb::InferenceStreamResponse,
-) {
+async fn publish_invocation_id(hub: &InferenceHub, request_id: &str, invocation_id: &str) {
+    let response = pb::InferenceStreamResponse {
+        response: Some(Response::InvocationId(pb::InferenceInvocationIdInfo {
+            invocation_id: invocation_id.into(),
+        })),
+        ..Default::default()
+    };
     let frame = pb::RunInferenceServerMessage {
         message: Some(Server::InvocationResponse(
             pb::RunInferenceInvocationResponse {
@@ -281,79 +335,6 @@ async fn publish(
         )),
     };
     if let Err(error) = hub.publish(request_id, &frame).await {
-        tracing::warn!(request_id, %error, "cannot publish inference response");
-    }
-}
-
-fn invocation_id_response(invocation_id: &str) -> pb::InferenceStreamResponse {
-    pb::InferenceStreamResponse {
-        response: Some(Response::InvocationId(pb::InferenceInvocationIdInfo {
-            invocation_id: invocation_id.into(),
-        })),
-        ..Default::default()
-    }
-}
-
-fn text_response(text: &str, is_final: bool) -> pb::InferenceStreamResponse {
-    pb::InferenceStreamResponse {
-        response: Some(Response::TextPart(pb::InferenceTextStreamPart {
-            text: text.into(),
-            is_final,
-        })),
-        ..Default::default()
-    }
-}
-
-fn thinking_response(text: &str) -> pb::InferenceStreamResponse {
-    pb::InferenceStreamResponse {
-        response: Some(Response::ThinkingPart(pb::InferenceThinkingStreamPart {
-            text: text.into(),
-            ..Default::default()
-        })),
-        ..Default::default()
-    }
-}
-
-fn response_info_response(
-    invocation_id: &str,
-    model: &str,
-    text: &str,
-) -> pb::InferenceStreamResponse {
-    pb::InferenceStreamResponse {
-        response: Some(Response::ResponseInfo(pb::InferenceResponseInfo {
-            id: invocation_id.into(),
-            model: model.into(),
-            created_at: crate::store::now_ms(),
-            messages: vec![pb::InferenceResponseMessage {
-                id: format!("{invocation_id}-assistant"),
-                role: pb::InferenceMessageRole::Assistant as i32,
-                content: Some(text.into()),
-                assistant_part_order: vec![pb::InferenceAssistantPartKind::Text as i32],
-                ..Default::default()
-            }],
-            ..Default::default()
-        })),
-        ..Default::default()
-    }
-}
-
-fn usage_response(prompt_tokens: i32, completion_tokens: i32) -> pb::InferenceStreamResponse {
-    pb::InferenceStreamResponse {
-        response: Some(Response::Usage(pb::InferenceUsageInfo {
-            prompt_tokens,
-            completion_tokens,
-            total_tokens: Some(prompt_tokens + completion_tokens),
-        })),
-        ..Default::default()
-    }
-}
-
-fn error_response(message: &str) -> pb::InferenceStreamResponse {
-    pb::InferenceStreamResponse {
-        response: Some(Response::Error(pb::InferenceStreamError {
-            message: message.into(),
-            ..Default::default()
-        })),
-        ..Default::default()
+        tracing::warn!(request_id, %error, "cannot publish inference invocation id");
     }
 }

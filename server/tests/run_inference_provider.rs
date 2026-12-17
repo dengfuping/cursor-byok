@@ -1,0 +1,715 @@
+//! RunInference request projection and response stream integration tests.
+#![allow(clippy::too_many_lines)]
+
+#[path = "support/fake_provider.rs"]
+mod fake_provider;
+#[path = "support/fixtures.rs"]
+mod fixtures;
+
+use std::sync::Arc;
+
+use cursor_server::{
+    cursor::{
+        inference::{self, Invocation},
+        protocol::proto::inference::v1 as pb,
+        transport::InferenceHub,
+    },
+    model::{
+        ModelConfigInput, ModelType, ProjectedContent, ProviderReplayState, Role, Usage,
+        OPENAI_CHAT_ENDPOINT, OPENAI_RESPONSES_ENDPOINT,
+    },
+    provider::{FinishReason, ModelEvent},
+};
+use prost::Message;
+use serde_json::{json, Value};
+
+fn model_input(model_type: ModelType, endpoint: &str) -> ModelConfigInput {
+    ModelConfigInput {
+        sort_order: 0,
+        display_name: "Example".into(),
+        group_name: None,
+        model_type,
+        base_url: "https://example.com/v1".into(),
+        use_full_url: false,
+        api_key: "upstream".into(),
+        tooltip_data: "test".into(),
+        model_id: "qwen/model".into(),
+        reasoning_effort: None,
+        openai_endpoint: endpoint.into(),
+        openai_extra_params_enabled: false,
+        openai_extra_params: json!({}),
+        custom_headers_enabled: false,
+        custom_headers: json!({}),
+        anthropic_extra_params_enabled: false,
+        anthropic_extra_params: json!({}),
+        context_window_tokens: Some(200_000),
+        max_completion_tokens: None,
+        anthropic_max_tokens: None,
+        anthropic_thinking_effort: None,
+        thinking_budget_tokens: None,
+    }
+}
+
+fn prost_value(value: &Value) -> prost_types::Value {
+    use prost_types::value::Kind;
+    let kind = match value {
+        Value::Null => Kind::NullValue(0),
+        Value::Bool(value) => Kind::BoolValue(*value),
+        Value::Number(value) => Kind::NumberValue(value.as_f64().unwrap_or_default()),
+        Value::String(value) => Kind::StringValue(value.clone()),
+        Value::Array(values) => Kind::ListValue(prost_types::ListValue {
+            values: values.iter().map(prost_value).collect(),
+        }),
+        Value::Object(fields) => Kind::StructValue(prost_struct(fields)),
+    };
+    prost_types::Value { kind: Some(kind) }
+}
+
+fn prost_struct(fields: &serde_json::Map<String, Value>) -> prost_types::Struct {
+    prost_types::Struct {
+        fields: fields
+            .iter()
+            .map(|(key, value)| (key.clone(), prost_value(value)))
+            .collect(),
+    }
+}
+
+fn json_struct(value: Value) -> Option<prost_types::Struct> {
+    value.as_object().map(prost_struct)
+}
+
+fn text_message(role: pb::InferenceMessageRole, text: &str) -> pb::InferenceCoreMessage {
+    pb::InferenceCoreMessage {
+        role: role as i32,
+        content: Some(pb::inference_core_message::Content::Text(text.into())),
+        ..Default::default()
+    }
+}
+
+async fn server_frames(hub: &InferenceHub) -> Vec<pb::RunInferenceServerMessage> {
+    let queued = hub.subscribe("request").await;
+    queued
+        .0
+        .iter()
+        .map(|frame| {
+            pb::RunInferenceServerMessage::decode(&frame[5..]).expect("valid server frame")
+        })
+        .collect()
+}
+
+fn responses(frames: &[pb::RunInferenceServerMessage]) -> Vec<pb::InferenceStreamResponse> {
+    frames
+        .iter()
+        .filter_map(|frame| match frame.message.as_ref() {
+            Some(pb::run_inference_server_message::Message::InvocationResponse(response)) => {
+                response.response.clone()
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn tool_definitions_stream_tool_calls_and_emit_canonical_response_info() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("I will read it.".into()),
+        ModelEvent::TextEnd,
+        ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "call-1".into(),
+            name: "Read".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: "{\"path\":".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: "\"a.ts\"}".into(),
+        },
+        ModelEvent::ToolCallEnd { index: 0 },
+        ModelEvent::Usage(Usage {
+            input_tokens: Some(10),
+            context_input_tokens: Some(12),
+            output_tokens: Some(3),
+            total_tokens: None,
+            cache_read_tokens: Some(4),
+            cache_write_tokens: Some(5),
+            reasoning_tokens: Some(1),
+        }),
+        ModelEvent::Done(FinishReason::ToolUse),
+    ]);
+    let hub = InferenceHub::default();
+    let request = pb::InferenceStreamRequest {
+        messages: vec![
+            text_message(pb::InferenceMessageRole::System, "system rules"),
+            text_message(pb::InferenceMessageRole::User, "read a.ts"),
+        ],
+        tools: vec![pb::InferenceAgentTool {
+            name: "Read".into(),
+            description: "Read a file".into(),
+            parameters: json_struct(json!({
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"]
+            })),
+            ..Default::default()
+        }],
+        model_config: Some(pb::InferenceModelConfig {
+            max_tokens: Some(4096),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    inference::run(
+        store.clone(),
+        Arc::new(provider.clone()),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request,
+        },
+    )
+    .await
+    .unwrap();
+
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 1);
+    let projected = &requests[0];
+    assert_eq!(projected.prompt.instructions, "system rules");
+    assert_eq!(projected.prompt.tools.len(), 1);
+    assert_eq!(projected.prompt.tools[0].name, "Read");
+    assert_eq!(
+        projected.prompt.tools[0].parameters,
+        json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]})
+    );
+    assert_eq!(projected.model.max_output_tokens, Some(4096));
+    assert_eq!(projected.history.len(), 1);
+
+    let frames = server_frames(&hub).await;
+    let inner = responses(&frames);
+    let text: String = inner
+        .iter()
+        .filter_map(|response| match response.response.as_ref() {
+            Some(pb::inference_stream_response::Response::TextPart(part)) if !part.is_final => {
+                Some(part.text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "I will read it.");
+    assert!(inner.iter().any(|response| matches!(
+        response.response.as_ref(),
+        Some(pb::inference_stream_response::Response::TextPart(part)) if part.is_final
+    )));
+    let streamed_arguments: String = inner
+        .iter()
+        .filter_map(|response| match response.response.as_ref() {
+            Some(pb::inference_stream_response::Response::ToolCallPart(part))
+                if !part.is_complete =>
+            {
+                Some(part.args.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(streamed_arguments, "{\"path\":\"a.ts\"}");
+    assert!(inner.iter().any(|response| matches!(
+        response.response.as_ref(),
+        Some(pb::inference_stream_response::Response::ToolCallPart(part))
+            if part.is_complete && part.args == "{\"path\":\"a.ts\"}" && part.tool_call_id == "call-1"
+    )));
+
+    let info = inner
+        .iter()
+        .find_map(|response| match response.response.as_ref() {
+            Some(pb::inference_stream_response::Response::ResponseInfo(info)) => Some(info),
+            _ => None,
+        })
+        .expect("response_info");
+    let message = &info.messages[0];
+    assert_eq!(message.content.as_deref(), Some("I will read it."));
+    assert_eq!(message.tool_calls.len(), 1);
+    assert_eq!(message.tool_calls[0].tool_call_id, "call-1");
+    assert_eq!(message.tool_calls[0].tool_name, "Read");
+    assert_eq!(
+        message.tool_calls[0].args.as_ref().unwrap().fields["path"],
+        prost_value(&json!("a.ts"))
+    );
+    assert_eq!(message.assistant_part_order, Vec::<i32>::new());
+    assert_eq!(message.assistant_text_parts, Vec::<String>::new());
+
+    let extended = inner
+        .iter()
+        .find_map(|response| match response.response.as_ref() {
+            Some(pb::inference_stream_response::Response::ExtendedUsage(usage)) => Some(usage),
+            _ => None,
+        })
+        .expect("extended usage");
+    assert_eq!(extended.input_tokens, 10);
+    assert_eq!(extended.output_tokens, 3);
+    assert_eq!(extended.cache_read_tokens, 4);
+    assert_eq!(extended.cache_write_tokens, 5);
+    assert_eq!(extended.max_tokens, 200_000);
+    assert_eq!(extended.context_input_tokens, Some(12));
+    assert_eq!(extended.reasoning_tokens, Some(1));
+    assert!(matches!(
+        frames.last().and_then(|frame| frame.message.as_ref()),
+        Some(pb::run_inference_server_message::Message::InvocationEnd(end)) if end.error.is_none()
+    ));
+}
+
+#[tokio::test]
+async fn assistant_reasoning_and_tool_results_project_into_provider_history() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::Anthropic, ""))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let hub = InferenceHub::default();
+    let assistant = pb::InferenceCoreMessage {
+        role: pb::InferenceMessageRole::Assistant as i32,
+        content: Some(pb::inference_core_message::Content::Text("answer".into())),
+        reasoning_parts: vec![pb::InferenceReasoningPart {
+            text: "thought".into(),
+            signature: Some("sig-1".into()),
+            ..Default::default()
+        }],
+        tool_calls: vec![pb::InferenceToolCall {
+            tool_call_id: "call-1".into(),
+            tool_name: "Read".into(),
+            args: json_struct(json!({"path": "a.ts"})),
+            raw_tool_call_args: None,
+        }],
+        ..Default::default()
+    };
+    let tool = pb::InferenceCoreMessage {
+        role: pb::InferenceMessageRole::Tool as i32,
+        content: Some(pb::inference_core_message::Content::ToolContent(
+            pb::InferenceToolResultContent {
+                parts: vec![pb::InferenceToolResultPart {
+                    tool_call_id: "call-1".into(),
+                    tool_name: "Read".into(),
+                    result: Some(prost_value(&json!("file contents"))),
+                    is_error: false,
+                    experimental_content: Vec::new(),
+                    provider_options: None,
+                    cursor_tool_call_is_error: None,
+                }],
+            },
+        )),
+        ..Default::default()
+    };
+    let request = pb::InferenceStreamRequest {
+        messages: vec![
+            text_message(pb::InferenceMessageRole::System, "system"),
+            text_message(pb::InferenceMessageRole::User, "question"),
+            assistant,
+            tool,
+        ],
+        ..Default::default()
+    };
+    inference::run(
+        store.clone(),
+        Arc::new(provider.clone()),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request,
+        },
+    )
+    .await
+    .unwrap();
+
+    let requests = provider.requests();
+    let history = &requests[0].history;
+    assert_eq!(history.len(), 3);
+    let ProjectedContent::Assistant {
+        text,
+        thinking,
+        replay_state,
+        calls,
+    } = &history[1].content
+    else {
+        panic!("assistant projection expected");
+    };
+    assert_eq!(text, "answer");
+    assert_eq!(thinking, "thought");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].call_id, "call-1");
+    assert_eq!(calls[0].arguments, json!({"path": "a.ts"}));
+    let state = replay_state.as_ref().expect("anthropic replay state");
+    assert_eq!(state.provider_kind, "anthropic");
+    assert_eq!(state.value["blocks"][0]["signature"], json!("sig-1"));
+    let ProjectedContent::ToolResult(result) = &history[2].content else {
+        panic!("tool result projection expected");
+    };
+    assert_eq!(result.call_id, "call-1");
+    assert_eq!(result.content, "file contents");
+    assert!(!result.is_error);
+    assert_eq!(history[2].role, Role::Tool);
+}
+
+#[tokio::test]
+async fn openai_responses_native_replay_state_round_trips_through_anthropic_native_content() {
+    let state = ProviderReplayState {
+        provider_kind: "openai_responses".into(),
+        value: json!({"items": [{"type": "reasoning", "id": "rs_1", "encrypted_content": "enc"}]}),
+    };
+    let assistant = pb::InferenceCoreMessage {
+        role: pb::InferenceMessageRole::Assistant as i32,
+        content: Some(pb::inference_core_message::Content::Text("ok".into())),
+        anthropic_native_content: Some(serde_json::to_string(&state).unwrap()),
+        ..Default::default()
+    };
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_RESPONSES_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let hub = InferenceHub::default();
+    inference::run(
+        store.clone(),
+        Arc::new(provider.clone()),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request: pb::InferenceStreamRequest {
+                messages: vec![
+                    text_message(pb::InferenceMessageRole::User, "question"),
+                    assistant,
+                ],
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let requests = provider.requests();
+    let ProjectedContent::Assistant { replay_state, .. } = &requests[0].history[1].content else {
+        panic!("assistant projection expected");
+    };
+    let state = replay_state.as_ref().expect("replay state");
+    assert_eq!(state.provider_kind, "openai_responses");
+    assert_eq!(state.value["items"][0]["encrypted_content"], json!("enc"));
+}
+
+#[tokio::test]
+async fn requested_model_parameters_set_context_reasoning_and_fast_tier() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let hub = InferenceHub::default();
+    let requested = pb::InferenceRequestedModel {
+        model_id: model.model_hash.clone(),
+        max_mode: true,
+        parameters: vec![
+            pb::InferenceModelParameterValue {
+                id: "context".into(),
+                value: "356000".into(),
+            },
+            pb::InferenceModelParameterValue {
+                id: "reasoning".into(),
+                value: "xhigh".into(),
+            },
+            pb::InferenceModelParameterValue {
+                id: "fast".into(),
+                value: "true".into(),
+            },
+        ],
+        built_in_model: false,
+    };
+    inference::run(
+        store.clone(),
+        Arc::new(provider.clone()),
+        hub,
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: Some(requested.clone()),
+            request: pb::InferenceStreamRequest {
+                messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let model_spec = &provider.requests()[0].model;
+    assert_eq!(model_spec.context_window_tokens, Some(356_000));
+    assert!(model_spec.reasoning.enabled);
+    assert_eq!(model_spec.reasoning.effort.as_deref(), Some("xhigh"));
+    assert_eq!(model_spec.latency, cursor_server::model::ModelLatency::Fast);
+
+    let ready = inference::run_ready(
+        &pb::RunInferenceRunRequest {
+            conversation_id: "conversation".into(),
+            requested_model: Some(requested.clone()),
+            ..Default::default()
+        },
+        Some(&requested),
+        Some(&model),
+    );
+    assert!(ready.supports_self_summary);
+    assert!(ready.accepts_subagent_model_resolution);
+    assert!(ready.accepts_aborted_finish);
+    assert_eq!(
+        ready
+            .prompt_model_metadata
+            .as_ref()
+            .unwrap()
+            .agent_token_limit,
+        Some(356_000)
+    );
+    assert!(ready.summarization.is_some());
+    let compression = ready.request_compression.as_ref().unwrap();
+    assert_eq!(
+        compression.encodings,
+        vec![pb::RunInferenceRequestEncoding::Gzip as i32]
+    );
+    assert_eq!(compression.max_decoded_bytes, 16 * 1024 * 1024);
+    assert_eq!(compression.treatment_percent, 100);
+}
+
+#[tokio::test]
+async fn subagent_model_resolution_matches_configured_hashes_ids_and_names() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let models = store.models().await.unwrap();
+    let hash = models[0].model_hash.clone();
+    let result = inference::resolve_subagent_models(
+        &pb::RunInferenceResolveSubagentModels {
+            resolution_id: "resolution".into(),
+            requested_models: vec![hash.clone(), "Example".into(), "missing".into()],
+        },
+        &models,
+    );
+    assert_eq!(result.resolution_id, "resolution");
+    assert_eq!(result.models.len(), 3);
+    assert_eq!(
+        result.models[0].resolved_slug.as_deref(),
+        Some(hash.as_str())
+    );
+    assert_eq!(
+        result.models[1].resolved_slug.as_deref(),
+        Some(hash.as_str())
+    );
+    assert_eq!(result.models[2].resolved_slug, None);
+}
+
+#[test]
+fn resolve_subagent_models_frame_is_classified_as_an_inference_frame() {
+    use cursor_server::cursor::protocol::inference::{decode, Frame};
+    let message = pb::RunInferenceClientMessage {
+        message: Some(
+            pb::run_inference_client_message::Message::ResolveSubagentModels(
+                pb::RunInferenceResolveSubagentModels {
+                    resolution_id: "resolution".into(),
+                    requested_models: vec!["model-hash".into()],
+                },
+            ),
+        ),
+    };
+    let frame = decode(&message.encode_to_vec()).unwrap().unwrap();
+    assert!(matches!(frame, Frame::ResolveSubagentModels(_)));
+}
+
+#[tokio::test]
+async fn concurrent_tool_calls_are_serialized_for_the_client() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "call-a".into(),
+            name: "Read".into(),
+        },
+        ModelEvent::ToolCallStart {
+            index: 1,
+            call_id: "call-b".into(),
+            name: "Read".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: "{\"path\":\"a.ts\"}".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 1,
+            delta: "{\"path\":\"b.ts\"}".into(),
+        },
+        ModelEvent::ToolCallEnd { index: 0 },
+        ModelEvent::ToolCallEnd { index: 1 },
+        ModelEvent::Done(FinishReason::ToolUse),
+    ]);
+    let hub = InferenceHub::default();
+    inference::run(
+        store.clone(),
+        Arc::new(provider.clone()),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request: pb::InferenceStreamRequest {
+                messages: vec![text_message(
+                    pb::InferenceMessageRole::User,
+                    "read two files",
+                )],
+                tools: vec![pb::InferenceAgentTool {
+                    name: "Read".into(),
+                    description: "Read a file".into(),
+                    parameters: json_struct(json!({
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}}
+                    })),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+
+    let frames = server_frames(&hub).await;
+    let inner = responses(&frames);
+    let parts: Vec<&pb::InferenceToolCallStreamPart> = inner
+        .iter()
+        .filter_map(|response| match response.response.as_ref() {
+            Some(pb::inference_stream_response::Response::ToolCallPart(part)) => Some(part),
+            _ => None,
+        })
+        .collect();
+    // Tool calls stay contiguous on the Cursor client: call-a starts, streams,
+    // completes before call-b starts. call-b's arguments were buffered first.
+    let first_a = parts
+        .iter()
+        .position(|part| part.tool_call_id == "call-a")
+        .unwrap();
+    let first_b = parts
+        .iter()
+        .position(|part| part.tool_call_id == "call-b")
+        .unwrap();
+    let last_a = parts
+        .iter()
+        .rposition(|part| part.tool_call_id == "call-a")
+        .unwrap();
+    assert!(first_a < last_a && last_a < first_b);
+    let args_a: String = parts
+        .iter()
+        .filter(|part| part.tool_call_id == "call-a" && !part.is_complete)
+        .map(|part| part.args.as_str())
+        .collect();
+    let args_b: String = parts
+        .iter()
+        .filter(|part| part.tool_call_id == "call-b" && !part.is_complete)
+        .map(|part| part.args.as_str())
+        .collect();
+    assert_eq!(args_a, "{\"path\":\"a.ts\"}");
+    assert_eq!(args_b, "{\"path\":\"b.ts\"}");
+    let info = inner
+        .iter()
+        .find_map(|response| match response.response.as_ref() {
+            Some(pb::inference_stream_response::Response::ResponseInfo(info)) => Some(info),
+            _ => None,
+        })
+        .unwrap();
+    let calls = &info.messages[0].tool_calls;
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].tool_call_id, "call-a");
+    assert_eq!(calls[1].tool_call_id, "call-b");
+}
+
+#[test]
+fn gzip_compressed_invoke_model_decodes_to_the_same_inference_request() {
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+    let original = pb::InferenceStreamRequest {
+        messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+        tools: vec![pb::InferenceAgentTool {
+            name: "Read".into(),
+            description: "Read".into(),
+            parameters: json_struct(json!({"type": "object"})),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&original.encode_to_vec()).unwrap();
+    let compressed = encoder.finish().unwrap();
+    let invoke = pb::RunInferenceInvokeModel {
+        invocation_id: "invocation".into(),
+        compressed_request: Some(pb::RunInferenceCompressedRequest {
+            encoding: pb::RunInferenceRequestEncoding::Gzip as i32,
+            decoded_size: original.encoded_len() as u32,
+            data: compressed,
+        }),
+        ..Default::default()
+    };
+    let decoded = inference::decode_invoke_request(&invoke).unwrap().unwrap();
+    assert_eq!(decoded, original);
+}

@@ -226,25 +226,36 @@ pub async fn handle_inference(
             );
             hub.set_conversation(request_id, &request.conversation_id)
                 .await;
-            if let Some(model) = inference::requested_model(&request) {
-                hub.set_resolved_model(request_id, &model).await;
+            let requested = request.requested_model.clone();
+            let requested_id = requested
+                .as_ref()
+                .map(|model| model.model_id.as_str())
+                .unwrap_or_default();
+            let config =
+                crate::cursor::inference::resolve_config(registry.store(), requested_id).await?;
+            let resolved = requested
+                .or_else(|| {
+                    config.as_ref().map(|config| pb::InferenceRequestedModel {
+                        model_id: config.model_hash.clone(),
+                        ..Default::default()
+                    })
+                })
+                .map(|mut model| {
+                    if let Some(config) = &config {
+                        model.model_id = config.model_hash.clone();
+                    }
+                    model
+                });
+            if let Some(model) = &resolved {
+                hub.set_requested_model(request_id, model).await;
+                hub.set_resolved_model(request_id, &model.model_id).await;
             }
+            let ready =
+                crate::cursor::inference::run_ready(&request, resolved.as_ref(), config.as_ref());
             hub.publish(
                 request_id,
                 &pb::RunInferenceServerMessage {
-                    message: Some(Server::RunReady(pb::RunInferenceRunReady {
-                        resolved_model: request.requested_model.clone(),
-                        // The agent host builds the prompt locally and refuses
-                        // the turn without a model family: `metadata-unavailable`
-                        // comes from an empty `prompt_model_metadata`.
-                        prompt_model_metadata: Some(pb::RunInferencePromptModelMetadata {
-                            vendor: prompt_vendor(&request).into(),
-                            prompt_version: PROMPT_VERSION.into(),
-                            ..Default::default()
-                        }),
-                        accepts_client_heartbeat: true,
-                        ..Default::default()
-                    })),
+                    message: Some(Server::RunReady(ready)),
                 },
             )
             .await?;
@@ -261,7 +272,7 @@ pub async fn handle_inference(
                 tool_batches = request.tool_call_batches.len(),
                 "run inference invoke_model"
             );
-            let Some(context) = request.request.clone() else {
+            let Some(context) = crate::cursor::inference::decode_invoke_request(&request)? else {
                 tracing::warn!(request_id, invocation_id, "invoke_model carries no request");
                 return Ok(());
             };
@@ -275,6 +286,7 @@ pub async fn handle_inference(
                 invocation_id: invocation_id.clone(),
                 conversation_id,
                 resolved_model: registry.inference().resolved_model(request_id).await,
+                requested_model: registry.inference().requested_model(request_id).await,
                 request: context,
             };
             let store = registry.store().clone();
@@ -296,7 +308,30 @@ pub async fn handle_inference(
             });
             return Ok(());
         }
-        inference::Frame::FinishRun(_) => tracing::info!(request_id, "run inference finish_run"),
+        inference::Frame::FinishRun(finish) => {
+            if finish.aborted {
+                hub.cancel_request(request_id).await;
+            }
+            tracing::info!(
+                request_id,
+                aborted = finish.aborted,
+                turn_completed = finish.turn_completed.unwrap_or(false),
+                tool_batches = finish.tool_call_batches.len(),
+                "run inference finish_run"
+            );
+            hub.detach(request_id).await;
+        }
+        inference::Frame::ResolveSubagentModels(request) => {
+            let models = registry.store().models().await?;
+            let resolved = crate::cursor::inference::resolve_subagent_models(&request, &models);
+            hub.publish(
+                request_id,
+                &pb::RunInferenceServerMessage {
+                    message: Some(Server::SubagentModelsResolved(resolved)),
+                },
+            )
+            .await?;
+        }
         inference::Frame::CancelInvocation(frame) => {
             tracing::info!(
                 request_id,
@@ -335,29 +370,6 @@ pub async fn handle_inference(
 const CONNECT_CANCELED: i32 = 1;
 /// Message that makes the agent host treat the end as a user abort.
 const USER_ABORTED_REQUEST: &str = "User aborted request";
-
-/// Prompt family the agent host should build for, derived from the model id.
-///
-/// The vendor only changes the prompt shape the client renders; BYOK models are
-/// served by OpenAI- or Anthropic-compatible endpoints, so the vendor of the
-/// configured model decides.
-fn prompt_vendor(request: &pb::RunInferenceRunRequest) -> &'static str {
-    let model = request
-        .requested_model
-        .as_ref()
-        .map(|model| model.model_id.to_ascii_lowercase())
-        .unwrap_or_default();
-    if model.contains("claude") || model.contains("sonnet") || model.contains("opus") {
-        "anthropic"
-    } else if model.contains("gemini") {
-        "google"
-    } else {
-        "openai"
-    }
-}
-
-/// Prompt version the client knows; `cursor-0226` is what its own catalog sends.
-const PROMPT_VERSION: &str = "cursor-0226";
 
 /// Keeps the bytes of an append that could not be decoded, so the next report of
 /// a corrupt state can be diagnosed from data instead of inference.

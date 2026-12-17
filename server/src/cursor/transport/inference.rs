@@ -24,6 +24,7 @@ struct Channel {
     queued: Vec<Bytes>,
     conversation_id: Option<String>,
     resolved_model: Option<String>,
+    requested_model: Option<pb::InferenceRequestedModel>,
     cancellations: HashMap<String, CancellationToken>,
 }
 
@@ -87,6 +88,29 @@ impl InferenceHub {
             .entry(request_id.to_owned())
             .or_default()
             .resolved_model = Some(model_id.to_owned());
+    }
+
+    /// Remembers the full requested model from the run handshake so its
+    /// context/reasoning parameters survive invoke_model sanitization.
+    pub async fn set_requested_model(
+        &self,
+        request_id: &str,
+        requested: &pb::InferenceRequestedModel,
+    ) {
+        self.inner
+            .lock()
+            .await
+            .entry(request_id.to_owned())
+            .or_default()
+            .requested_model = Some(requested.clone());
+    }
+
+    pub async fn requested_model(&self, request_id: &str) -> Option<pb::InferenceRequestedModel> {
+        self.inner
+            .lock()
+            .await
+            .get(request_id)
+            .and_then(|channel| channel.requested_model.clone())
     }
 
     pub async fn resolved_model(&self, request_id: &str) -> Option<String> {

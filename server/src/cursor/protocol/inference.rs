@@ -21,6 +21,7 @@ pub enum Frame {
     InvokeModel(Box<pb::RunInferenceInvokeModel>),
     FinishRun(pb::RunInferenceFinishRun),
     CancelInvocation(pb::RunInferenceCancelInvocation),
+    ResolveSubagentModels(Box<pb::RunInferenceResolveSubagentModels>),
     Heartbeat,
     Other(&'static str),
 }
@@ -55,6 +56,9 @@ pub fn classify(payload: &[u8]) -> Option<Frame> {
         Ok(Frame::CancelInvocation(request)) => {
             (!request.invocation_id.is_empty()).then_some(Frame::CancelInvocation(request))
         }
+        Ok(Frame::ResolveSubagentModels(request)) => (!request.resolution_id.is_empty()
+            && !request.requested_models.is_empty())
+        .then_some(Frame::ResolveSubagentModels(request)),
         // `finish_run`, heartbeats and the remaining frames share field numbers
         // with `agent.v1` messages, so they are only meaningful once a
         // RunInference run exists; they never start a classification.
@@ -72,7 +76,9 @@ fn frame(message: pb::RunInferenceClientMessage) -> Result<Frame> {
         Some(Live::ClientHeartbeat(_)) | Some(Live::ClientFirstCallTimings(_)) => Frame::Heartbeat,
         Some(Live::AgentEvent(_)) => Frame::Other("agent_event"),
         Some(Live::RunRequestLog(_)) => Frame::Other("run_request_log"),
-        Some(Live::ResolveSubagentModels(_)) => Frame::Other("resolve_subagent_models"),
+        Some(Live::ResolveSubagentModels(request)) => {
+            Frame::ResolveSubagentModels(Box::new(request))
+        }
         Some(Live::DeltaBaseSeed(_)) => Frame::Other("delta_base_seed"),
         None => return Err(Error::Protocol("empty RunInference frame".into())),
     })
