@@ -1,0 +1,14 @@
+server/src/cursor/services/usage.rs
+  h_f99a5e82bb4645 99,122,147-152,161,219-327
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "f3aea9b3640c3952e86e06fe9ef9c72ba08d995c",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}
