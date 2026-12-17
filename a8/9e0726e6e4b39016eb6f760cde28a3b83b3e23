@@ -1,0 +1,20 @@
+server/src/api/cursor/bidi.rs
+  h_f99a5e82bb4645 308-326,334-338
+server/src/api/cursor/inference_sse.rs
+  h_f99a5e82bb4645 32-35
+server/src/cursor/inference.rs
+  h_f99a5e82bb4645 147-159
+server/src/cursor/services/analytics.rs
+  h_f99a5e82bb4645 72-77,92,98-99,103-104,106,109-122,128-134,137-141,146,151,329-330,332-336,362-366
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "a89e0726e6e4b39016eb6f760cde28a3b83b3e23",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}
