@@ -2199,3 +2199,53 @@ async fn non_aborted_finish_run_detaches_without_cancelling_invocation() {
     assert!(!token.is_cancelled());
     assert!(!hub.is_active("finished-request").await);
 }
+
+#[tokio::test]
+async fn cancel_invocation_frame_cancels_only_named_invocation_and_emits_cancel_end() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let assets = PromptAssets::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("prompt/cursor")
+            .as_path(),
+    )
+    .unwrap();
+    let registry = TransportRegistry::new(
+        store,
+        Arc::new(fake_provider::FakeProvider::default()),
+        PromptCompiler::new(assets),
+    );
+    let hub = registry.inference();
+    let (_queued, mut receiver) = hub.subscribe("cancel-request").await;
+    let target = hub
+        .register_invocation("cancel-request", "target-invocation")
+        .await;
+    let sibling = hub
+        .register_invocation("cancel-request", "sibling-invocation")
+        .await;
+
+    let frame = cursor_server::cursor::protocol::inference::Frame::CancelInvocation(
+        cursor_server::cursor::protocol::proto::inference::v1::RunInferenceCancelInvocation {
+            invocation_id: "target-invocation".into(),
+        },
+    );
+    cursor_server::api::cursor::bidi::handle_inference(&registry, "cancel-request", frame)
+        .await
+        .unwrap();
+
+    assert!(target.is_cancelled());
+    assert!(!sibling.is_cancelled());
+    let bytes = receiver.try_recv().expect("cancel end frame");
+    let message =
+        cursor_server::cursor::protocol::proto::inference::v1::RunInferenceServerMessage::decode(
+            &bytes[5..],
+        )
+        .unwrap();
+    let Some(cursor_server::cursor::protocol::proto::inference::v1::run_inference_server_message::Message::InvocationEnd(end)) = message.message else {
+        panic!("invocation end expected");
+    };
+    assert_eq!(end.invocation_id, "target-invocation");
+    let error = end.error.expect("canceled error");
+    assert_eq!(error.code, 1);
+    assert_eq!(error.message, "User aborted request");
+    assert!(!hub.is_active("cancel-request").await);
+}

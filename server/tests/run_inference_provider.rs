@@ -15,8 +15,8 @@ use cursor_server::{
         transport::InferenceHub,
     },
     model::{
-        ModelConfigInput, ModelType, ProjectedContent, ProviderReplayState, Role, Usage,
-        OPENAI_CHAT_ENDPOINT, OPENAI_RESPONSES_ENDPOINT,
+        ContentPart, ModelConfigInput, ModelType, ProjectedContent, ProviderReplayState, Role,
+        Usage, OPENAI_CHAT_ENDPOINT, OPENAI_RESPONSES_ENDPOINT,
     },
     provider::{FinishReason, ModelEvent},
 };
@@ -777,4 +777,137 @@ async fn context_overflow_stream_error_is_not_overridden_by_a_terminal_invocatio
         ends[0].error.is_none(),
         "a terminal error would replace the input-token-limit stream error in Cursor's queue"
     );
+}
+
+#[test]
+fn run_ready_advertises_scaled_summarization_thresholds() {
+    let requested = pb::InferenceRequestedModel {
+        model_id: "requested".into(),
+        parameters: vec![pb::InferenceModelParameterValue {
+            id: "context".into(),
+            value: "12000".into(),
+        }],
+        ..Default::default()
+    };
+    let ready = inference::run_ready(
+        &pb::RunInferenceRunRequest::default(),
+        Some(&requested),
+        None,
+    );
+    assert!(ready.supports_self_summary);
+    assert_eq!(
+        ready
+            .prompt_model_metadata
+            .as_ref()
+            .unwrap()
+            .agent_token_limit,
+        Some(12000)
+    );
+    let summary = ready.summarization.expect("summarization config");
+    assert_eq!(summary.model.unwrap().model_id, "requested");
+    assert!(summary.is_fallback_to_main_model);
+    assert_eq!(summary.max_prompt_chars, 33_600);
+    let background = summary.background.expect("background thresholds");
+    assert_eq!(background.unused_tokens_threshold_to_start, Some(10_000));
+    assert_eq!(
+        background.unused_percent_tokens_threshold_to_start,
+        Some(0.1)
+    );
+    assert_eq!(background.unused_tokens_threshold_to_persist, Some(10_000));
+    assert_eq!(
+        background.unused_percent_tokens_threshold_to_persist,
+        Some(0.1)
+    );
+    assert!(background.require_trigger_threshold_for_mid_loop_persist);
+    assert!(background.discard_on_error);
+}
+
+#[tokio::test]
+async fn image_and_text_file_content_parts_project_to_provider_content() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let hub = InferenceHub::default();
+    let content = pb::InferenceContentParts {
+        parts: vec![
+            pb::InferenceContentPart {
+                part: Some(pb::inference_content_part::Part::Text(
+                    pb::InferenceTextPart {
+                        text: "describe".into(),
+                        ..Default::default()
+                    },
+                )),
+            },
+            pb::InferenceContentPart {
+                part: Some(pb::inference_content_part::Part::Image(
+                    pb::InferenceImagePart {
+                        data: "data:image/png;base64,iVBORw0KGgo=".into(),
+                        mime_type: Some("image/png".into()),
+                        ..Default::default()
+                    },
+                )),
+            },
+            pb::InferenceContentPart {
+                part: Some(pb::inference_content_part::Part::File(
+                    pb::InferenceFilePart {
+                        data: "aGVsbG8=".into(),
+                        media_type: "text/plain".into(),
+                        filename: Some("notes.txt".into()),
+                        ..Default::default()
+                    },
+                )),
+            },
+        ],
+    };
+    let request = pb::InferenceStreamRequest {
+        messages: vec![pb::InferenceCoreMessage {
+            role: pb::InferenceMessageRole::User as i32,
+            content: Some(pb::inference_core_message::Content::Parts(content)),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    inference::run(
+        store,
+        Arc::new(provider.clone()),
+        hub,
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request,
+        },
+    )
+    .await
+    .unwrap();
+
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].history.len(), 1);
+    let ProjectedContent::Parts(parts) = &requests[0].history[0].content else {
+        panic!("user content parts expected");
+    };
+    assert_eq!(parts.len(), 3);
+    assert!(matches!(&parts[0], ContentPart::Text { text } if text == "describe"));
+    assert!(matches!(
+        &parts[1],
+        ContentPart::Image { mime_type, data }
+            if mime_type == "image/png" && data == b"\x89PNG\r\n\x1a\n"
+    ));
+    assert!(matches!(
+        &parts[2],
+        ContentPart::Text { text } if text == "[notes.txt]\nhello"
+    ));
 }
