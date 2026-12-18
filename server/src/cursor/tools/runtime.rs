@@ -74,6 +74,11 @@ impl ExecContext {
     }
 
     pub fn prepare_call(&self, call: &ToolCall) -> Result<ToolCall> {
+        if call.name.eq_ignore_ascii_case("CallMcpTool")
+            || call.name.eq_ignore_ascii_case("GetMcpTools")
+        {
+            return Ok(self.resolve_mcp_server(call));
+        }
         if !call.name.eq_ignore_ascii_case("Task") {
             return Ok(call.clone());
         }
@@ -110,6 +115,45 @@ impl ExecContext {
             .expect("Task arguments were validated")
             .insert("model".into(), serde_json::Value::String(model));
         Ok(prepared)
+    }
+
+    /// Cursor exposes an MCP server by both its display name and its server
+    /// identifier. Models frequently pass the display name to `CallMcpTool`
+    /// and `GetMcpTools`, but the Cursor client only matches server
+    /// identifiers, so resolve either form to the identifier before dispatch.
+    fn resolve_mcp_server(&self, call: &ToolCall) -> ToolCall {
+        let Some(server) = call
+            .arguments
+            .get("server")
+            .and_then(serde_json::Value::as_str)
+        else {
+            return call.clone();
+        };
+        let by_identifier = self
+            .mcp_routes
+            .keys()
+            .find(|(identifier, _)| identifier == server)
+            .map(|(identifier, _)| identifier.as_str());
+        let identifier = by_identifier.or_else(|| {
+            self.mcp_routes
+                .iter()
+                .find(|(_, route)| route.provider_identifier == server)
+                .map(|((identifier, _), _)| identifier.as_str())
+        });
+        let Some(identifier) = identifier else {
+            return call.clone();
+        };
+        if identifier == server {
+            return call.clone();
+        }
+        let mut prepared = call.clone();
+        if let Some(arguments) = prepared.arguments.as_object_mut() {
+            arguments.insert(
+                "server".into(),
+                serde_json::Value::String(identifier.into()),
+            );
+        }
+        prepared
     }
 }
 

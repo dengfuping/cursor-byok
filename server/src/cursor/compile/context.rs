@@ -305,7 +305,7 @@ pub fn compile_context(context: &pb::RequestContext, today: &str) -> String {
             .collect::<Vec<_>>();
         if !servers.is_empty() {
             sections.push(format!(
-                "<mcp_meta_tools>\nThe following MCP tools are available. Call a listed tool directly with CallMcpTool when its descriptor has an inline input_schema or a readable definition_path; otherwise call GetMcpTools with the server identifier and tool name first to fetch its schema. If a call returns an error, use it to correct the arguments or authentication and retry when appropriate.\n<mcp_meta_tool_servers>\n{}\n</mcp_meta_tool_servers>\n</mcp_meta_tools>",
+                "<mcp_meta_tools>\nThe following MCP tools are available. Call a listed tool directly with CallMcpTool when its descriptor has an inline input_schema or a readable definition_path; otherwise call GetMcpTools with the server identifier and tool name first to fetch its schema. Use the identifier= attribute of <mcp_meta_tool_server> as the server value, not the display name. If a call returns an error, use it to correct the arguments or authentication and retry when appropriate.\n<mcp_meta_tool_servers>\n{}\n</mcp_meta_tool_servers>\n</mcp_meta_tools>",
                 servers.join("\n")
             ));
         }

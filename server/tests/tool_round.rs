@@ -308,6 +308,87 @@ async fn call_mcp_tool_uses_the_request_descriptor_and_returns_client_errors_to_
 }
 
 #[tokio::test]
+async fn call_mcp_tool_resolves_display_server_name_to_identifier() {
+    let runtime = CursorToolRuntime::default();
+    let dispatcher = ToolDispatcher::new(runtime.clone());
+    let completed = HashSet::new();
+    let started = HashSet::new();
+    let mut invocation = call("call-codegraph", "CallMcpTool");
+    invocation.arguments = json!({
+        "server": "codegraph",
+        "toolName": "codegraph_explore",
+        "description": "explore codegraph",
+        "arguments": {"query": "build_internal_members build.py"}
+    });
+    let requests = dispatcher
+        .start_batch(
+            &[invocation],
+            ToolBatchState {
+                completed: &completed,
+                started: &started,
+                response_text: "",
+                response_thinking: "",
+            },
+            &[],
+            &BTreeMap::new(),
+            &mcp_context("user-codegraph", "codegraph", "codegraph_explore"),
+        )
+        .await
+        .unwrap();
+    let Some(pb::agent_server_message::Message::ExecServerMessage(exec)) =
+        requests[0].messages[1].message.as_ref()
+    else {
+        panic!("expected MCP Exec")
+    };
+    let Some(pb::exec_server_message::Message::McpArgs(args)) = exec.message.as_ref() else {
+        panic!("expected McpArgs")
+    };
+    assert_eq!(args.server_identifier, "user-codegraph");
+    assert_eq!(args.provider_identifier, "codegraph");
+    assert_eq!(args.tool_name, "codegraph_explore");
+}
+
+#[tokio::test]
+async fn get_mcp_tools_resolves_display_server_name_to_identifier() {
+    let runtime = CursorToolRuntime::default();
+    let dispatcher = ToolDispatcher::new(runtime.clone());
+    let completed = HashSet::new();
+    let started = HashSet::new();
+    let mut invocation = call("get-codegraph", "GetMcpTools");
+    invocation.arguments = json!({"server": "codegraph"});
+    let requests = dispatcher
+        .start_batch(
+            &[invocation],
+            ToolBatchState {
+                completed: &completed,
+                started: &started,
+                response_text: "",
+                response_thinking: "",
+            },
+            &[],
+            &BTreeMap::new(),
+            &mcp_context("user-codegraph", "codegraph", "codegraph_explore"),
+        )
+        .await
+        .unwrap();
+    let exec = requests[0].messages.iter().find_map(|message| {
+        if let Some(pb::agent_server_message::Message::ExecServerMessage(exec)) =
+            message.message.as_ref()
+        {
+            Some(exec)
+        } else {
+            None
+        }
+    });
+    let Some(pb::exec_server_message::Message::McpStateExecArgs(args)) =
+        exec.expect("expected MCP state exec").message.as_ref()
+    else {
+        panic!("expected McpStateExecArgs")
+    };
+    assert_eq!(args.server_identifiers, vec!["user-codegraph".to_string()]);
+}
+
+#[tokio::test]
 async fn mcp_auth_uses_the_cursor_auth_interaction_without_a_tool_definition() {
     let runtime = CursorToolRuntime::default();
     let dispatcher = ToolDispatcher::new(runtime.clone());
