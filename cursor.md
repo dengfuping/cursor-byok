@@ -19,11 +19,17 @@ server/
 │   │       ├── mod.rs                          # ≈20 行；Cursor 路由
 │   │       ├── bidi.rs                         # ≈250 行；上行请求
 │   │       ├── run_sse.rs                      # ≈300 行；下行订阅
+│   │       ├── inference_sse.rs                # 87 行；RunInferenceSSE 下行
 │   │       ├── handlers.rs                     # ≈450 行；其他 Cursor API
 │   │       └── proxy.rs                        # ≈330 行；本地/官方服务选择
 │   │
 │   ├── cursor/                                 # ≈18,000 行；Cursor Agent 适配层
 │   │   ├── mod.rs                              # ≈40 行；公共导出
+│   │   ├── inference.rs                        # 337 行；InferenceService invocation → Provider 调用
+│   │   ├── inference/                          # 1,174 行；RunInference 协议适配
+│   │   │   ├── request.rs                      # 428 行；InferenceStreamRequest → ModelRequest（tools / messages / replay）
+│   │   │   ├── response.rs                     # 692 行；ModelEvent → InferenceStreamResponse + response_info
+│   │   │   └── values.rs                       # 54 行；protobuf Struct / JSON 互转
 │   │   │
 │   │   ├── transport/                          # ≈800 行；request_id 双向通道
 │   │   │   ├── mod.rs                          # ≈20 行；模块导出
@@ -109,7 +115,8 @@ server/
 │   │   │   ├── proto.rs                        # ≈80 行；protobuf 类型
 │   │   │   ├── connect.rs                      # ≈150 行；Connect framing
 │   │   │   ├── json_stream.rs                  # ≈280 行；JSON 流
-│   │   │   ├── salvage.rs                      # 195 行；丢弃不可解码的 ConversationState 字段
+│   │   │   ├── salvage.rs                      # 367 行；修复不可解码的 ConversationState（丢字段 / 重同步边界）
+│   │   │   ├── inference.rs                    # 127 行；分类 RunInference 帧（RunRequest / InvokeModel / Cancel / ResolveSubagentModels）
 │   │   │   └── events.rs                       # ≈300 行；实时下行消息
 │   │   │
 │   │   ├── prompting/                          # ≈650 行；Prompt 编译
@@ -219,6 +226,8 @@ server/
     ├── prefix_stability.rs                     # ≈450 行；前缀稳定
     ├── compaction.rs                           # ≈300 行；压缩
     ├── tool_round.rs                           # ≈450 行；Tool Round
+    ├── run_inference_frames.rs                 # 129 行；RunInference 协议帧分类
+    ├── run_inference_provider.rs               # 715 行；RunInference request 投影、工具流与 response_info
     └── connect_wire.rs                         # ≈300 行；Wire Protocol
 ```
 

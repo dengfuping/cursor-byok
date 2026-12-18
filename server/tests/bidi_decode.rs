@@ -103,6 +103,87 @@ fn mid_state_corrupt_payload() -> Vec<u8> {
     append_payload(&state)
 }
 
+/// The shape the app hits in the wild: the client writes a
+/// `conversation_state` length that runs past the state and swallows the fields
+/// that follow it, so `action` ends up inside the state region.
+fn overlong_state_payload(extra: usize) -> Vec<u8> {
+    let state = pb::ConversationStateStructure {
+        turns: state_turns(),
+        summary: Some(b"summary-bytes".to_vec()),
+        file_states: [(KEEP_PATH.to_string(), b"keep".to_vec())]
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let action = pb::ConversationAction {
+        action: Some(pb::conversation_action::Action::UserMessageAction(
+            pb::UserMessageAction {
+                user_message: Some(pb::UserMessage {
+                    message_id: "user-message".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )),
+        ..Default::default()
+    }
+    .encode_to_vec();
+
+    let mut request = Vec::new();
+    prost::encoding::encode_key(1, WireType::LengthDelimited, &mut request);
+    prost::encoding::encode_varint((state.len() + extra) as u64, &mut request);
+    request.extend_from_slice(&state);
+    push_len_delimited(&mut request, 2, &action);
+    push_len_delimited(&mut request, 5, CONVERSATION_ID.as_bytes());
+
+    let mut payload = Vec::new();
+    push_len_delimited(&mut payload, 1, &request);
+    payload
+}
+
+/// A state whose field stream is misaligned at a field boundary: the key byte
+/// carries wire type 6, so decoding fails while merging `conversation_state` and
+/// the report names no state field — the shape reported after v1.0.5 shipped.
+fn invalid_wire_type_payload() -> Vec<u8> {
+    misaligned_state_payload(&[0x0e, 0x00, 0x00, 0x00], 6, b"summary-bytes")
+}
+
+/// The same misalignment landing on a named field: a key for tag 7 (`plan`) with
+/// wire type 1, reported as `ConversationStateStructure.plan: invalid wire type:
+/// SixtyFourBit (expected LengthDelimited)`.
+fn misaligned_plan_payload() -> Vec<u8> {
+    misaligned_state_payload(&[0x39, 0, 0, 0, 0, 0, 0, 0, 0], 18, b"src/a.ts")
+}
+
+fn misaligned_state_payload(junk: &[u8], tag: u32, trailing: &[u8]) -> Vec<u8> {
+    let mut state = Vec::new();
+    push_len_delimited(&mut state, 8, b"turn-1");
+    state.extend_from_slice(junk);
+    push_len_delimited(&mut state, tag, trailing);
+
+    let action = pb::ConversationAction {
+        action: Some(pb::conversation_action::Action::UserMessageAction(
+            pb::UserMessageAction {
+                user_message: Some(pb::UserMessage {
+                    message_id: "user-message".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )),
+        ..Default::default()
+    }
+    .encode_to_vec();
+
+    let mut request = Vec::new();
+    push_len_delimited(&mut request, 1, &state);
+    push_len_delimited(&mut request, 2, &action);
+    let mut payload = Vec::new();
+    push_len_delimited(&mut payload, 1, &request);
+    payload
+}
+
 fn append_request(payload: Vec<u8>) -> ai::BidiAppendRequest {
     ai::BidiAppendRequest {
         request_id: Some(ai::BidiRequestId {
@@ -127,15 +208,18 @@ fn corrupt_append_payload_fails_strict_decoding() {
 
 #[test]
 fn valid_append_payload_decodes_unchanged() {
-    let decoded = bidi::decode(&append_request(valid_append_payload())).unwrap();
+    let decoded = bidi::decode(&append_request(valid_append_payload()), false)
+        .unwrap()
+        .into_agent();
     assert_eq!(decoded.conversation_id(), Some(CONVERSATION_ID));
     assert_eq!(decoded.model_id(), Some(MODEL_ID));
 }
 
 #[test]
 fn append_survives_a_corrupt_file_state_entry() {
-    let decoded = bidi::decode(&append_request(corrupt_append_payload()))
-        .expect("a corrupt file state must not fail the whole append");
+    let decoded = bidi::decode(&append_request(corrupt_append_payload()), false)
+        .expect("a corrupt file state must not fail the whole append")
+        .into_agent();
 
     assert_eq!(decoded.conversation_id(), Some(CONVERSATION_ID));
     assert_eq!(decoded.model_id(), Some(MODEL_ID));
@@ -161,8 +245,9 @@ fn append_survives_a_corrupt_file_state_entry() {
 
 #[test]
 fn append_survives_corruption_in_the_middle_of_the_state() {
-    let decoded = bidi::decode(&append_request(mid_state_corrupt_payload()))
-        .expect("a corrupt file state must not fail the whole append");
+    let decoded = bidi::decode(&append_request(mid_state_corrupt_payload()), false)
+        .expect("a corrupt file state must not fail the whole append")
+        .into_agent();
     let Some(pb::agent_client_message::Message::RunRequest(run)) = decoded.message.message else {
         panic!("expected a run request");
     };
@@ -181,8 +266,100 @@ fn append_survives_corruption_in_the_middle_of_the_state() {
 }
 
 #[test]
+fn append_survives_a_misaligned_plan_key_inside_the_state() {
+    let payload = misaligned_plan_payload();
+    let error = pb::AgentClientMessage::decode(payload.as_slice())
+        .expect_err("the fixture must reproduce the reported failure");
+    assert_eq!(
+        error.to_string(),
+        "failed to decode Protobuf message: ConversationStateStructure.plan: \
+         AgentRunRequest.conversation_state: AgentClientMessage.message: \
+         invalid wire type: SixtyFourBit (expected LengthDelimited)"
+    );
+
+    let decoded = bidi::decode(&append_request(payload), false)
+        .expect("the append must be recovered")
+        .into_agent();
+    let Some(pb::agent_client_message::Message::RunRequest(run)) = decoded.message.message else {
+        panic!("expected a run request");
+    };
+    assert!(run.action.is_some(), "the action must survive");
+    let state = run.conversation_state.expect("the state must be kept");
+    assert_eq!(state.turns, vec![b"turn-1".to_vec()]);
+    assert_eq!(state.plan, None, "the misaligned tail is unreadable");
+}
+
+#[test]
+fn append_survives_an_invalid_wire_type_inside_the_state() {
+    let payload = invalid_wire_type_payload();
+    let error = pb::AgentClientMessage::decode(payload.as_slice())
+        .expect_err("the fixture must reproduce the reported failure");
+    assert_eq!(
+        error.to_string(),
+        "failed to decode Protobuf message: AgentRunRequest.conversation_state: \
+         AgentClientMessage.message: invalid wire type value: 6"
+    );
+
+    let decoded = bidi::decode(&append_request(payload), false)
+        .expect("the append must be recovered")
+        .into_agent();
+    let Some(pb::agent_client_message::Message::RunRequest(run)) = decoded.message.message else {
+        panic!("expected a run request");
+    };
+    assert!(run.action.is_some(), "the action must survive");
+    let state = run.conversation_state.expect("the state must be kept");
+    assert_eq!(state.turns, vec![b"turn-1".to_vec()]);
+    assert_eq!(
+        state.summary, None,
+        "everything after the misaligned key is unreadable"
+    );
+}
+
+#[test]
+fn append_survives_a_state_length_that_swallows_the_action() {
+    for extra in [1usize, 2, 4, 8, 32] {
+        let payload = overlong_state_payload(extra);
+        assert!(
+            pb::AgentClientMessage::decode(payload.as_slice()).is_err(),
+            "the fixture must be corrupt (extra={extra})"
+        );
+        let decoded = bidi::decode(&append_request(payload), false)
+            .unwrap_or_else(|error| panic!("extra={extra}: {error}"))
+            .into_agent();
+        assert_eq!(
+            decoded.conversation_id(),
+            Some(CONVERSATION_ID),
+            "extra={extra}"
+        );
+        let Some(pb::agent_client_message::Message::RunRequest(run)) = decoded.message.message
+        else {
+            panic!("expected a run request (extra={extra})")
+        };
+        assert!(
+            run.action.is_some(),
+            "the action must survive a state length that overshot (extra={extra})"
+        );
+        let state = run
+            .conversation_state
+            .expect("the readable part of the state must be kept");
+        assert_eq!(state.turns, state_turns(), "extra={extra}");
+    }
+}
+
+#[test]
+fn rejected_payloads_are_written_out_for_diagnosis() {
+    let directory = tempfile::tempdir().unwrap();
+    let payload = vec![0xff, 0xff, 0xff, 0xff];
+    let path = salvage::dump_rejected(directory.path(), "request-id", &payload)
+        .expect("a rejected payload must be written out");
+    assert_eq!(std::fs::read(&path).unwrap(), payload);
+    assert!(path.ends_with("request-id.bin"));
+    assert!(salvage::dump_rejected(directory.path(), "empty", &[]).is_none());
+}
+
+#[test]
 fn salvage_reports_the_fields_it_dropped() {
-    let salvaged = salvage::agent_client_message(&corrupt_append_payload()).unwrap();
+    let salvaged = salvage::salvage_fields(&corrupt_append_payload()).unwrap();
     assert_eq!(
         salvaged.dropped,
         vec![
@@ -214,7 +391,7 @@ fn corrupt_run_request_fields_stay_a_protocol_error() {
 
     let mut payload = Vec::new();
     push_len_delimited(&mut payload, 1, &request_bytes);
-    let Err(error) = bidi::decode(&append_request(payload)) else {
+    let Err(error) = bidi::decode(&append_request(payload), false) else {
         panic!("a corrupt action must fail the append");
     };
     assert!(
@@ -229,11 +406,11 @@ fn truncated_payload_stays_a_protocol_error() {
     // surviving prefix must not be turned into a half-read run request.
     let mut payload = valid_append_payload();
     payload.truncate(payload.len() - 3);
-    assert!(bidi::decode(&append_request(payload)).is_err());
+    assert!(bidi::decode(&append_request(payload), false).is_err());
 }
 
 #[test]
 fn unreadable_envelope_stays_a_protocol_error() {
     let request = append_request(vec![0xff, 0xff, 0xff, 0xff]);
-    assert!(bidi::decode(&request).is_err());
+    assert!(bidi::decode(&request, false).is_err());
 }

@@ -20,6 +20,7 @@ enum FakeResponse {
         ready: Arc<tokio::sync::Notify>,
         events: Vec<Result<ModelEvent, Error>>,
     },
+    Suspending(Vec<Result<ModelEvent, Error>>),
     Pending,
 }
 
@@ -50,6 +51,15 @@ impl FakeProvider {
             .lock()
             .unwrap()
             .push_back(FakeResponse::Pending);
+    }
+    /// Yield these events and then remain open so a test can cancel mid-stream.
+    pub fn push_suspending(&self, events: Vec<ModelEvent>) {
+        self.responses
+            .lock()
+            .unwrap()
+            .push_back(FakeResponse::Suspending(
+                events.into_iter().map(Ok).collect(),
+            ));
     }
     pub fn push_gated(&self, events: Vec<ModelEvent>) -> Arc<tokio::sync::Notify> {
         let ready = Arc::new(tokio::sync::Notify::new());
@@ -89,6 +99,9 @@ impl Provider for FakeProvider {
                 })
                 .flat_map(stream::iter),
             ),
+            FakeResponse::Suspending(events) => {
+                Box::pin(stream::iter(events).chain(stream::pending()))
+            }
             FakeResponse::Pending => Box::pin(stream::pending()),
         }
     }
