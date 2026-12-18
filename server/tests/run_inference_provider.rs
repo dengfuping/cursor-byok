@@ -1333,3 +1333,90 @@ async fn malformed_tool_arguments_are_preserved_as_raw_args_for_client_validatio
     assert!(call.args.is_none());
     assert_eq!(call.raw_tool_call_args.as_deref(), Some(malformed));
 }
+
+#[tokio::test]
+async fn cancelling_midstream_finishes_without_response_info_or_terminal_error() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push_suspending(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("partial".into()),
+    ]);
+    let hub = InferenceHub::default();
+    let request = pb::InferenceStreamRequest {
+        messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+        ..Default::default()
+    };
+    let (queued, mut receiver) = hub.subscribe("request").await;
+    assert!(queued.is_empty());
+    let task = tokio::spawn(inference::run(
+        store,
+        Arc::new(provider),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request,
+        },
+    ));
+
+    let mut saw_partial = false;
+    while !saw_partial {
+        let bytes = tokio::time::timeout(std::time::Duration::from_secs(2), receiver.recv())
+            .await
+            .expect("partial text timeout")
+            .expect("receiver closed");
+        let frame = pb::RunInferenceServerMessage::decode(&bytes[5..]).unwrap();
+        if let Some(pb::run_inference_server_message::Message::InvocationResponse(response)) =
+            frame.message
+        {
+            if let Some(pb::inference_stream_response::Response::TextPart(part)) =
+                response.response.and_then(|response| response.response)
+            {
+                if !part.is_final && part.text == "partial" {
+                    saw_partial = true;
+                }
+            }
+        }
+    }
+
+    hub.cancel_invocation("request", "invocation").await;
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+        .await
+        .expect("inference task did not cancel promptly")
+        .expect("inference task panicked");
+    assert!(outcome.is_ok());
+
+    let mut later = Vec::new();
+    while let Ok(bytes) = receiver.try_recv() {
+        later.push(pb::RunInferenceServerMessage::decode(&bytes[5..]).unwrap());
+    }
+    let responses: Vec<_> = later
+        .iter()
+        .filter_map(|frame| match frame.message.as_ref() {
+            Some(pb::run_inference_server_message::Message::InvocationResponse(response)) => {
+                response.response.as_ref()
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(responses.iter().all(|response| !matches!(
+        response.response.as_ref(),
+        Some(pb::inference_stream_response::Response::ResponseInfo(_))
+    )));
+    assert!(later.iter().all(|frame| !matches!(
+        frame.message.as_ref(),
+        Some(pb::run_inference_server_message::Message::InvocationEnd(_))
+    )));
+}
