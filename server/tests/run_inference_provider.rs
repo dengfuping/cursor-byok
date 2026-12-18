@@ -2556,3 +2556,75 @@ async fn message_content_fallbacks_and_tool_schema_variants_project_correctly() 
     };
     assert_eq!(number.content, "42.0");
 }
+
+#[tokio::test]
+async fn unknown_model_is_a_protocol_error_without_calling_the_provider() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    let hub = InferenceHub::default();
+    let error = inference::run(
+        store,
+        Arc::new(provider.clone()),
+        hub,
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some("missing-model-hash".into()),
+            requested_model: None,
+            request: pb::InferenceStreamRequest {
+                messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("unknown BYOK model: missing-model-hash"));
+    assert!(provider.requests().is_empty());
+}
+
+#[tokio::test]
+async fn default_model_id_uses_the_first_configured_model() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let hub = InferenceHub::default();
+    inference::run(
+        store,
+        Arc::new(provider.clone()),
+        hub,
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: None,
+            requested_model: None,
+            request: pb::InferenceStreamRequest {
+                model_id: Some("default".into()),
+                messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(provider.requests().len(), 1);
+    assert_eq!(provider.requests()[0].model.model_id, model.model_hash);
+}
