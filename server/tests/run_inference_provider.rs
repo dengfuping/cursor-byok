@@ -1632,3 +1632,127 @@ async fn tool_error_result_projects_is_error_into_the_provider_history() {
     assert!(result.is_error);
     assert_eq!(result.content, "exit code 7");
 }
+
+#[tokio::test]
+async fn thinking_events_stream_thinking_and_populate_response_info_reasoning() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::ThinkingStart,
+        ModelEvent::ThinkingDelta("thought".into()),
+        ModelEvent::ThinkingEnd,
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("answer".into()),
+        ModelEvent::TextEnd,
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let hub = InferenceHub::default();
+    inference::run(
+        store,
+        Arc::new(provider),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request: pb::InferenceStreamRequest {
+                messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+
+    let frames = server_frames(&hub).await;
+    let inner = responses(&frames);
+    let thinking: String = inner
+        .iter()
+        .filter_map(|response| match response.response.as_ref() {
+            Some(pb::inference_stream_response::Response::ThinkingPart(part)) => {
+                Some(part.text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(thinking, "thought");
+    let text: String = inner
+        .iter()
+        .filter_map(|response| match response.response.as_ref() {
+            Some(pb::inference_stream_response::Response::TextPart(part)) if !part.is_final => {
+                Some(part.text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "answer");
+    let info = inner
+        .iter()
+        .find_map(|response| match response.response.as_ref() {
+            Some(pb::inference_stream_response::Response::ResponseInfo(info)) => Some(info),
+            _ => None,
+        })
+        .expect("response_info");
+    let message = &info.messages[0];
+    assert_eq!(message.reasoning_parts.len(), 1);
+    assert_eq!(message.reasoning_parts[0].text, "thought");
+}
+
+#[tokio::test]
+async fn provider_stream_without_done_is_an_error_after_partial_output() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("partial".into()),
+    ]);
+    let hub = InferenceHub::default();
+    let error = inference::run(
+        store,
+        Arc::new(provider),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request: pb::InferenceStreamRequest {
+                messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("without Done"), "{error}");
+
+    let frames = server_frames(&hub).await;
+    let inner = responses(&frames);
+    assert!(inner.iter().any(|response| matches!(
+        response.response.as_ref(),
+        Some(pb::inference_stream_response::Response::TextPart(part)) if part.text == "partial"
+    )));
+    assert!(inner.iter().all(|response| !matches!(
+        response.response.as_ref(),
+        Some(pb::inference_stream_response::Response::ResponseInfo(_))
+    )));
+}
