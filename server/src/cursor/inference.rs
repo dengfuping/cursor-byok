@@ -338,3 +338,138 @@ async fn publish_invocation_id(hub: &InferenceHub, request_id: &str, invocation_
         tracing::warn!(request_id, %error, "cannot publish inference invocation id");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ModelConfig, ModelType};
+
+    fn requested(model_id: &str) -> pb::InferenceRequestedModel {
+        pb::InferenceRequestedModel {
+            model_id: model_id.into(),
+            ..Default::default()
+        }
+    }
+
+    fn model_config(model_type: ModelType, endpoint: &str) -> ModelConfig {
+        ModelConfig {
+            model_hash: String::new(),
+            sort_order: 0,
+            display_name: String::new(),
+            group_name: None,
+            model_type,
+            base_url: "https://example.com/v1".into(),
+            use_full_url: false,
+            api_key: String::new(),
+            tooltip_data: String::new(),
+            model_id: "model".into(),
+            reasoning_effort: None,
+            openai_endpoint: endpoint.into(),
+            openai_extra_params_enabled: false,
+            openai_extra_params: serde_json::json!({}),
+            custom_headers_enabled: false,
+            custom_headers: serde_json::json!({}),
+            anthropic_extra_params_enabled: false,
+            anthropic_extra_params: serde_json::json!({}),
+            context_window_tokens: None,
+            max_completion_tokens: None,
+            anthropic_max_tokens: None,
+            anthropic_thinking_effort: None,
+            thinking_budget_tokens: None,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn model_vendor_uses_provider_type_then_name_keywords() {
+        assert_eq!(model_vendor(None, None), "openai");
+        assert_eq!(
+            model_vendor(Some(&requested("claude-4-sonnet")), None),
+            "anthropic"
+        );
+        assert_eq!(model_vendor(Some(&requested("my-OPUS")), None), "anthropic");
+        assert_eq!(
+            model_vendor(Some(&requested("gemini-2.5-pro")), None),
+            "google"
+        );
+        assert_eq!(
+            model_vendor(Some(&requested("gpt-5-codex")), None),
+            "openai"
+        );
+
+        let anthropic = model_config(ModelType::Anthropic, "");
+        assert_eq!(
+            model_vendor(Some(&requested("gpt-5")), Some(&anthropic)),
+            "anthropic",
+            "anthropic config provider type must win over the model name"
+        );
+        let openai = model_config(ModelType::OpenAi, crate::model::OPENAI_CHAT_ENDPOINT);
+        assert_eq!(
+            model_vendor(Some(&requested("gpt-5")), Some(&openai)),
+            "openai"
+        );
+    }
+
+    #[test]
+    fn run_ready_uses_provider_specific_self_summary_flavor() {
+        let anthropic = run_ready(
+            &pb::RunInferenceRunRequest::default(),
+            Some(&requested("claude-4-sonnet")),
+            None,
+        );
+        assert_eq!(
+            anthropic.self_summary_flavor.as_deref(),
+            Some("anthropic-explicit")
+        );
+        assert_eq!(
+            anthropic.prompt_model_metadata.as_ref().unwrap().vendor,
+            "anthropic"
+        );
+        assert!(anthropic.supports_self_summary);
+
+        let compact = run_ready(
+            &pb::RunInferenceRunRequest::default(),
+            Some(&requested("gpt-5-codex")),
+            None,
+        );
+        assert_eq!(
+            compact.self_summary_flavor.as_deref(),
+            Some("openai-compact")
+        );
+
+        let generic = run_ready(
+            &pb::RunInferenceRunRequest::default(),
+            Some(&requested("gemini-2.5-pro")),
+            None,
+        );
+        assert_eq!(generic.self_summary_flavor.as_deref(), Some("generic"));
+        assert_eq!(
+            generic.prompt_model_metadata.as_ref().unwrap().vendor,
+            "google"
+        );
+    }
+
+    #[test]
+    fn summary_prompt_chars_falls_back_to_default_without_a_scaled_window() {
+        assert_eq!(
+            summarization_config(Some(&requested("m")), None)
+                .unwrap()
+                .max_prompt_chars,
+            2_800_000
+        );
+        assert_eq!(
+            summarization_config(Some(&requested("m")), Some(0))
+                .unwrap()
+                .max_prompt_chars,
+            2_800_000
+        );
+        assert_eq!(
+            summarization_config(Some(&requested("m")), Some(1_000_000))
+                .unwrap()
+                .max_prompt_chars,
+            2_800_000
+        );
+        assert!(summarization_config(None, Some(12000)).is_none());
+    }
+}
