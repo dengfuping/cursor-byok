@@ -911,3 +911,129 @@ async fn image_and_text_file_content_parts_project_to_provider_content() {
         ContentPart::Text { text } if text == "[notes.txt]\nhello"
     ));
 }
+
+#[tokio::test]
+async fn bidi_run_request_publishes_ready_and_activates_the_inference_route() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    let assets = cursor_server::cursor::prompting::PromptAssets::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("prompt/cursor")
+            .as_path(),
+    )
+    .unwrap();
+    let registry = cursor_server::cursor::TransportRegistry::new(
+        store,
+        Arc::new(provider),
+        cursor_server::cursor::prompting::PromptCompiler::new(assets),
+    );
+    let request = pb::RunInferenceRunRequest {
+        conversation_id: "conversation".into(),
+        requested_model: Some(pb::InferenceRequestedModel {
+            model_id: model.model_hash.clone(),
+            parameters: vec![pb::InferenceModelParameterValue {
+                id: "context".into(),
+                value: "12000".into(),
+            }],
+            ..Default::default()
+        }),
+        agent_mode: Some("agent".into()),
+        turn_agent_mode: Some("agent".into()),
+        ..Default::default()
+    };
+    cursor_server::api::cursor::bidi::handle_inference(
+        &registry,
+        "request",
+        cursor_server::cursor::protocol::inference::Frame::RunRequest(Box::new(request)),
+    )
+    .await
+    .unwrap();
+    assert!(registry.inference().is_active("request").await);
+    let (queued, _receiver) = registry.inference().subscribe("request").await;
+    let frames: Vec<pb::RunInferenceServerMessage> = queued
+        .iter()
+        .map(|bytes| pb::RunInferenceServerMessage::decode(&bytes[5..]).unwrap())
+        .collect();
+    let ready = frames
+        .iter()
+        .find_map(|frame| match &frame.message {
+            Some(pb::run_inference_server_message::Message::RunReady(ready)) => Some(ready),
+            _ => None,
+        })
+        .expect("run_ready frame");
+    assert!(ready.supports_self_summary);
+    assert!(ready.accepts_aborted_finish);
+    assert!(ready.summarization.is_some());
+    assert_eq!(
+        ready
+            .resolved_model
+            .as_ref()
+            .expect("resolved_model")
+            .model_id,
+        model.model_hash
+    );
+    assert_eq!(
+        ready
+            .prompt_model_metadata
+            .as_ref()
+            .unwrap()
+            .agent_token_limit,
+        Some(12000)
+    );
+}
+
+#[tokio::test]
+async fn empty_provider_completion_omits_response_info() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let hub = InferenceHub::default();
+    let request = pb::InferenceStreamRequest {
+        messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+        ..Default::default()
+    };
+    inference::run(
+        store,
+        Arc::new(provider),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request,
+        },
+    )
+    .await
+    .unwrap();
+
+    let frames = server_frames(&hub).await;
+    let inner = responses(&frames);
+    assert!(
+        inner.iter().all(|response| !matches!(
+            response.response.as_ref(),
+            Some(pb::inference_stream_response::Response::ResponseInfo(_))
+        )),
+        "an empty completion must not emit an empty response_info"
+    );
+    assert!(frames.iter().any(|frame| matches!(
+        frame.message.as_ref(),
+        Some(pb::run_inference_server_message::Message::InvocationEnd(_))
+    )));
+}
