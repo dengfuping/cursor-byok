@@ -1986,3 +1986,138 @@ fn decode_invoke_request_rejects_invalid_compression_variants() {
         assert!(error.to_string().contains(expected), "{error}");
     }
 }
+
+#[tokio::test]
+async fn assistant_tool_call_raw_args_fallback_and_validation_errors() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    let hub = InferenceHub::default();
+    let raw_call = |raw: Option<&str>| pb::InferenceCoreMessage {
+        role: pb::InferenceMessageRole::Assistant as i32,
+        tool_calls: vec![pb::InferenceToolCall {
+            tool_call_id: "call-1".into(),
+            tool_name: "Read".into(),
+            args: None,
+            raw_tool_call_args: raw.map(str::to_string),
+        }],
+        ..Default::default()
+    };
+    let request_with = |assistant: pb::InferenceCoreMessage| pb::InferenceStreamRequest {
+        messages: vec![
+            text_message(pb::InferenceMessageRole::User, "question"),
+            assistant,
+        ],
+        ..Default::default()
+    };
+
+    for (index, raw) in [Some("{\"path\":\"a.ts\"}"), Some("   ")]
+        .into_iter()
+        .enumerate()
+    {
+        provider.push(vec![
+            ModelEvent::Start {
+                model_call_id: format!("provider-call-{index}"),
+            },
+            ModelEvent::Done(FinishReason::Stop),
+        ]);
+        inference::run(
+            store.clone(),
+            Arc::new(provider.clone()),
+            hub.clone(),
+            Invocation {
+                request_id: "request".into(),
+                invocation_id: format!("invocation-{index}"),
+                conversation_id: "conversation".into(),
+                resolved_model: Some(model.model_hash.clone()),
+                requested_model: None,
+                request: request_with(raw_call(raw)),
+            },
+        )
+        .await
+        .unwrap();
+        let ProjectedContent::Assistant { calls, .. } =
+            &provider.requests()[index].history[1].content
+        else {
+            panic!("assistant projection expected");
+        };
+        let expected = if index == 0 {
+            json!({"path": "a.ts"})
+        } else {
+            json!({})
+        };
+        assert_eq!(calls[0].arguments, expected);
+    }
+
+    for (raw, expected) in [
+        ("{bad", "inference tool call args are not valid JSON"),
+        ("[1,2]", "inference tool call args must be a JSON object"),
+    ] {
+        let error = inference::run(
+            store.clone(),
+            Arc::new(provider.clone()),
+            hub.clone(),
+            Invocation {
+                request_id: "request".into(),
+                invocation_id: format!("bad-{raw}"),
+                conversation_id: "conversation".into(),
+                resolved_model: Some(model.model_hash.clone()),
+                requested_model: None,
+                request: request_with(raw_call(Some(raw))),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+    assert_eq!(provider.requests().len(), 2);
+}
+
+#[test]
+fn decode_invoke_request_rejects_oversized_gzip_output_and_invalid_protobuf() {
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+
+    let gzip = |data: &[u8]| {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    };
+    let oversized = pb::RunInferenceInvokeModel {
+        invocation_id: "invocation".into(),
+        compressed_request: Some(pb::RunInferenceCompressedRequest {
+            encoding: pb::RunInferenceRequestEncoding::Gzip as i32,
+            decoded_size: 0,
+            data: gzip(&vec![b'a'; 16 * 1024 * 1024 + 1]),
+        }),
+        ..Default::default()
+    };
+    let error = inference::decode_invoke_request(&oversized).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("compressed inference request is too large"),
+        "{error}"
+    );
+
+    let invalid_protobuf = pb::RunInferenceInvokeModel {
+        invocation_id: "invocation".into(),
+        compressed_request: Some(pb::RunInferenceCompressedRequest {
+            encoding: pb::RunInferenceRequestEncoding::Gzip as i32,
+            decoded_size: 4,
+            data: gzip(b"junk"),
+        }),
+        ..Default::default()
+    };
+    let error = inference::decode_invoke_request(&invalid_protobuf).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("invalid compressed inference request"),
+        "{error}"
+    );
+}
