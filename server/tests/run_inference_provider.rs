@@ -1756,3 +1756,233 @@ async fn provider_stream_without_done_is_an_error_after_partial_output() {
         Some(pb::inference_stream_response::Response::ResponseInfo(_))
     )));
 }
+
+#[tokio::test]
+async fn requested_model_boolean_thinking_fast_false_and_unknown_parameters_are_applied() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    let hub = InferenceHub::default();
+    let parameter = |id: &str, value: &str| pb::InferenceModelParameterValue {
+        id: id.into(),
+        value: value.into(),
+    };
+    let cases = [
+        (
+            vec![parameter("thinking", "true")],
+            true,
+            None,
+            cursor_server::model::ModelLatency::Standard,
+        ),
+        (
+            vec![
+                parameter("reasoning", "xhigh"),
+                parameter("thinking", "false"),
+                parameter("fast", "false"),
+                parameter("unknown_parameter", "ignored"),
+            ],
+            false,
+            Some("xhigh"),
+            cursor_server::model::ModelLatency::Standard,
+        ),
+        (
+            vec![parameter("reasoning", "off")],
+            false,
+            None,
+            cursor_server::model::ModelLatency::Standard,
+        ),
+    ];
+    for (index, (parameters, enabled, effort, latency)) in cases.into_iter().enumerate() {
+        provider.push(vec![
+            ModelEvent::Start {
+                model_call_id: format!("provider-call-{index}"),
+            },
+            ModelEvent::Done(FinishReason::Stop),
+        ]);
+        inference::run(
+            store.clone(),
+            Arc::new(provider.clone()),
+            hub.clone(),
+            Invocation {
+                request_id: "request".into(),
+                invocation_id: format!("invocation-{index}"),
+                conversation_id: "conversation".into(),
+                resolved_model: Some(model.model_hash.clone()),
+                requested_model: Some(pb::InferenceRequestedModel {
+                    model_id: model.model_hash.clone(),
+                    parameters,
+                    ..Default::default()
+                }),
+                request: pb::InferenceStreamRequest {
+                    messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+                    ..Default::default()
+                },
+            },
+        )
+        .await
+        .unwrap();
+        let spec = &provider.requests()[index].model;
+        assert_eq!(spec.reasoning.enabled, enabled, "case {index}");
+        assert_eq!(spec.reasoning.effort.as_deref(), effort, "case {index}");
+        assert_eq!(spec.latency, latency, "case {index}");
+    }
+
+    for (id, value, expected) in [
+        (
+            "context",
+            "not-a-number",
+            "invalid Cursor context token count",
+        ),
+        (
+            "thinking",
+            "maybe",
+            "invalid Cursor boolean model parameter",
+        ),
+    ] {
+        let error = inference::run(
+            store.clone(),
+            Arc::new(provider.clone()),
+            hub.clone(),
+            Invocation {
+                request_id: "request".into(),
+                invocation_id: format!("bad-{id}"),
+                conversation_id: "conversation".into(),
+                resolved_model: Some(model.model_hash.clone()),
+                requested_model: Some(pb::InferenceRequestedModel {
+                    model_id: model.model_hash.clone(),
+                    parameters: vec![parameter(id, value)],
+                    ..Default::default()
+                }),
+                request: pb::InferenceStreamRequest {
+                    messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+                    ..Default::default()
+                },
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+    assert_eq!(
+        provider.requests().len(),
+        3,
+        "invalid parameters must not reach the provider"
+    );
+}
+
+#[tokio::test]
+async fn invalid_provider_tool_event_sequences_are_protocol_errors() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: "{}".into(),
+        },
+    ]);
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::ToolCallEnd { index: 0 },
+    ]);
+    let hub = InferenceHub::default();
+    for (index, expected) in [
+        "provider emitted tool arguments without an open tool",
+        "provider ended a tool call that is not open",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let error = inference::run(
+            store.clone(),
+            Arc::new(provider.clone()),
+            hub.clone(),
+            Invocation {
+                request_id: "request".into(),
+                invocation_id: format!("invalid-{index}"),
+                conversation_id: "conversation".into(),
+                resolved_model: Some(model.model_hash.clone()),
+                requested_model: None,
+                request: pb::InferenceStreamRequest {
+                    messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+                    ..Default::default()
+                },
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn decode_invoke_request_rejects_invalid_compression_variants() {
+    let empty = pb::RunInferenceInvokeModel {
+        invocation_id: "invocation".into(),
+        ..Default::default()
+    };
+    assert!(inference::decode_invoke_request(&empty).unwrap().is_none());
+
+    let plain = pb::InferenceStreamRequest {
+        messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+        ..Default::default()
+    };
+    let uncompressed = pb::RunInferenceInvokeModel {
+        invocation_id: "invocation".into(),
+        request: Some(plain.clone()),
+        ..Default::default()
+    };
+    assert_eq!(
+        inference::decode_invoke_request(&uncompressed).unwrap(),
+        Some(plain)
+    );
+
+    let compressed = |encoding, decoded_size, data: &[u8]| pb::RunInferenceInvokeModel {
+        invocation_id: "invocation".into(),
+        compressed_request: Some(pb::RunInferenceCompressedRequest {
+            encoding,
+            decoded_size,
+            data: data.to_vec(),
+        }),
+        ..Default::default()
+    };
+    for (invoke, expected) in [
+        (compressed(0, 0, &[]), "has no encoding"),
+        (
+            compressed(pb::RunInferenceRequestEncoding::Zstd as i32, 0, &[]),
+            "zstd inference request compression is not supported",
+        ),
+        (
+            compressed(
+                pb::RunInferenceRequestEncoding::Gzip as i32,
+                16 * 1024 * 1024 + 1,
+                &[],
+            ),
+            "compressed inference request is too large",
+        ),
+        (
+            compressed(
+                pb::RunInferenceRequestEncoding::Gzip as i32,
+                10,
+                b"not gzip",
+            ),
+            "invalid gzip inference request",
+        ),
+    ] {
+        let error = inference::decode_invoke_request(&invoke).unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
