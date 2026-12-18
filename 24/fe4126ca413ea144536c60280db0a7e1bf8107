@@ -1,0 +1,18 @@
+server/src/cursor/compile/context.rs
+  h_f99a5e82bb4645 308
+server/src/cursor/tools/runtime.rs
+  h_f99a5e82bb4645 77-81,119-157
+server/tests/tool_round.rs
+  h_f99a5e82bb4645 310-390
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "24fe4126ca413ea144536c60280db0a7e1bf8107",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}
