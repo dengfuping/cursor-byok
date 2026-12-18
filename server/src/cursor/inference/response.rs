@@ -690,3 +690,37 @@ fn to_i32(value: u64) -> i32 {
 fn estimate_tokens(text: &str) -> i64 {
     (text.chars().count() / 4).max(1) as i64
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_context_overflow;
+
+    #[test]
+    fn context_overflow_classifier_matches_input_token_limit_messages() {
+        for message in [
+            "Prompt is too long: 250000 tokens > 200000 maximum",
+            "context window exceeded",
+            "model_context_window_exceeded",
+            "context_length_exceeded",
+            "This model's maximum context length is 128000 tokens",
+            "CONTEXT_LENGTH_EXCEEDED",
+        ] {
+            assert!(is_context_overflow(message), "must classify {message:?}");
+        }
+    }
+
+    #[test]
+    fn context_overflow_classifier_ignores_unrelated_provider_errors() {
+        for message in [
+            "429 Too Many Requests",
+            "invalid api key",
+            "upstream returned 500",
+            "connection reset by peer",
+        ] {
+            assert!(
+                !is_context_overflow(message),
+                "must not classify {message:?}"
+            );
+        }
+    }
+}

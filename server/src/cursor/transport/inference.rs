@@ -241,4 +241,18 @@ mod tests {
             Some(pb::run_inference_server_message::Message::InvocationResponse(_))
         ));
     }
+
+    #[tokio::test]
+    async fn request_cancellation_cancels_every_registered_invocation() {
+        let hub = InferenceHub::default();
+        let first = hub.register_invocation("request", "first").await;
+        let second = hub.register_invocation("request", "second").await;
+        let other = hub.register_invocation("other-request", "other").await;
+
+        hub.cancel_request("request").await;
+
+        assert!(first.is_cancelled());
+        assert!(second.is_cancelled());
+        assert!(!other.is_cancelled(), "other requests stay alive");
+    }
 }
