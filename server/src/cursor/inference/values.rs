@@ -52,3 +52,63 @@ pub(super) fn prost_struct(fields: &Map<String, Value>) -> prost_types::Struct {
 pub(super) fn prost_struct_from_value(value: &Value) -> Option<prost_types::Struct> {
     value.as_object().map(prost_struct)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn json_and_prost_values_round_trip_every_kind() {
+        let original = json!({
+            "bool": true,
+            "number": 1.25,
+            "string": "text",
+            "null": null,
+            "array": [1.5, "nested", null, {"flag": false}],
+            "object": {"child": {"name": "value"}}
+        });
+        assert_eq!(json_value(&prost_value(&original)), original);
+
+        let struct_value = prost_struct_from_value(&original).unwrap();
+        assert_eq!(
+            json_value(&prost_types::Value {
+                kind: Some(Kind::StructValue(struct_value)),
+            }),
+            original
+        );
+        assert!(prost_struct_from_value(&json!([1, 2])).is_none());
+    }
+
+    #[test]
+    fn json_value_normalizes_missing_null_and_non_finite_kinds() {
+        assert_eq!(json_value(&prost_types::Value::default()), Value::Null);
+        assert_eq!(
+            json_value(&prost_types::Value {
+                kind: Some(Kind::NullValue(0)),
+            }),
+            Value::Null
+        );
+        assert_eq!(
+            json_value(&prost_types::Value {
+                kind: Some(Kind::NumberValue(f64::NAN)),
+            }),
+            Value::Null
+        );
+        assert_eq!(
+            json_value(&prost_types::Value {
+                kind: Some(Kind::ListValue(prost_types::ListValue {
+                    values: vec![
+                        prost_types::Value {
+                            kind: Some(Kind::BoolValue(true)),
+                        },
+                        prost_types::Value {
+                            kind: Some(Kind::StringValue("s".into())),
+                        },
+                    ],
+                })),
+            }),
+            json!([true, "s"])
+        );
+    }
+}
