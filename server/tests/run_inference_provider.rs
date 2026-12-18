@@ -2628,3 +2628,128 @@ async fn default_model_id_uses_the_first_configured_model() {
     assert_eq!(provider.requests().len(), 1);
     assert_eq!(provider.requests()[0].model.model_id, model.model_hash);
 }
+
+#[tokio::test]
+async fn unfinished_tool_call_is_flushed_complete_at_finish() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "call-1".into(),
+            name: "Shell".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: "{\"command\":\"true\"}".into(),
+        },
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let hub = InferenceHub::default();
+    inference::run(
+        store,
+        Arc::new(provider),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request: pb::InferenceStreamRequest {
+                messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+
+    let frames = server_frames(&hub).await;
+    let inner = responses(&frames);
+    assert!(inner.iter().any(|response| matches!(
+        response.response.as_ref(),
+        Some(pb::inference_stream_response::Response::ToolCallPart(part))
+            if part.is_complete && part.tool_call_id == "call-1" && part.tool_name == "Shell"
+    )));
+    let info = inner
+        .iter()
+        .find_map(|response| match response.response.as_ref() {
+            Some(pb::inference_stream_response::Response::ResponseInfo(info)) => Some(info),
+            _ => None,
+        })
+        .expect("response_info");
+    assert_eq!(info.messages[0].tool_calls[0].tool_call_id, "call-1");
+    assert!(matches!(
+        frames.last().and_then(|frame| frame.message.as_ref()),
+        Some(pb::run_inference_server_message::Message::InvocationEnd(end)) if end.error.is_none()
+    ));
+}
+
+#[tokio::test]
+async fn empty_thinking_and_text_deltas_are_ignored() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::ThinkingStart,
+        ModelEvent::ThinkingDelta(String::new()),
+        ModelEvent::ThinkingEnd,
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta(String::new()),
+        ModelEvent::TextDelta("hi".into()),
+        ModelEvent::TextEnd,
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let hub = InferenceHub::default();
+    inference::run(
+        store,
+        Arc::new(provider),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request: pb::InferenceStreamRequest {
+                messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+
+    let frames = server_frames(&hub).await;
+    let inner = responses(&frames);
+    assert!(inner.iter().all(|response| !matches!(
+        response.response.as_ref(),
+        Some(pb::inference_stream_response::Response::ThinkingPart(_))
+    )));
+    let text: String = inner
+        .iter()
+        .filter_map(|response| match response.response.as_ref() {
+            Some(pb::inference_stream_response::Response::TextPart(part)) if !part.is_final => {
+                Some(part.text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "hi");
+}
