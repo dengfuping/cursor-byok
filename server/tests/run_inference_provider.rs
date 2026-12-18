@@ -1420,3 +1420,215 @@ async fn cancelling_midstream_finishes_without_response_info_or_terminal_error()
         Some(pb::run_inference_server_message::Message::InvocationEnd(_))
     )));
 }
+
+#[tokio::test]
+async fn two_invocation_tool_loop_round_trips_the_tool_result_and_final_text() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call-1".into(),
+        },
+        ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "call-1".into(),
+            name: "Shell".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: "{\"command\":\"echo hi\"}".into(),
+        },
+        ModelEvent::ToolCallEnd { index: 0 },
+        ModelEvent::Done(FinishReason::ToolUse),
+    ]);
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call-2".into(),
+        },
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("final answer".into()),
+        ModelEvent::TextEnd,
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let hub = InferenceHub::default();
+    let first_messages = vec![
+        text_message(pb::InferenceMessageRole::System, "system"),
+        text_message(pb::InferenceMessageRole::User, "run echo hi"),
+    ];
+    inference::run(
+        store.clone(),
+        Arc::new(provider.clone()),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation-1".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request: pb::InferenceStreamRequest {
+                messages: first_messages.clone(),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+
+    let assistant = pb::InferenceCoreMessage {
+        role: pb::InferenceMessageRole::Assistant as i32,
+        tool_calls: vec![pb::InferenceToolCall {
+            tool_call_id: "call-1".into(),
+            tool_name: "Shell".into(),
+            args: json_struct(json!({"command": "echo hi"})),
+            raw_tool_call_args: None,
+        }],
+        ..Default::default()
+    };
+    let tool = pb::InferenceCoreMessage {
+        role: pb::InferenceMessageRole::Tool as i32,
+        content: Some(pb::inference_core_message::Content::ToolContent(
+            pb::InferenceToolResultContent {
+                parts: vec![pb::InferenceToolResultPart {
+                    tool_call_id: "call-1".into(),
+                    tool_name: "Shell".into(),
+                    result: Some(prost_value(&json!("hi\n"))),
+                    is_error: false,
+                    experimental_content: Vec::new(),
+                    provider_options: None,
+                    cursor_tool_call_is_error: None,
+                }],
+            },
+        )),
+        ..Default::default()
+    };
+    let mut second_messages = first_messages;
+    second_messages.push(assistant);
+    second_messages.push(tool);
+    inference::run(
+        store,
+        Arc::new(provider.clone()),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation-2".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request: pb::InferenceStreamRequest {
+                messages: second_messages,
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    let ProjectedContent::ToolResult(result) = &requests[1].history[2].content else {
+        panic!("second invocation must see the tool result");
+    };
+    assert_eq!(result.call_id, "call-1");
+    assert_eq!(result.content, "hi\n");
+    assert!(!result.is_error);
+
+    let frames = server_frames(&hub).await;
+    let inner = responses(&frames);
+    assert!(inner.iter().any(|response| matches!(
+        response.response.as_ref(),
+        Some(pb::inference_stream_response::Response::ToolCallPart(part))
+            if part.is_complete && part.tool_name == "Shell" && part.args.contains("echo hi")
+    )));
+    assert!(inner.iter().any(|response| matches!(
+        response.response.as_ref(),
+        Some(pb::inference_stream_response::Response::TextPart(part))
+            if !part.is_final && part.text == "final answer"
+    )));
+    let ends = frames
+        .iter()
+        .filter_map(|frame| match frame.message.as_ref() {
+            Some(pb::run_inference_server_message::Message::InvocationEnd(end)) => Some(end),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(ends.len(), 2);
+    assert!(ends.iter().all(|end| end.error.is_none()));
+}
+
+#[tokio::test]
+async fn tool_error_result_projects_is_error_into_the_provider_history() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let hub = InferenceHub::default();
+    let request = pb::InferenceStreamRequest {
+        messages: vec![
+            text_message(pb::InferenceMessageRole::User, "run it"),
+            pb::InferenceCoreMessage {
+                role: pb::InferenceMessageRole::Assistant as i32,
+                tool_calls: vec![pb::InferenceToolCall {
+                    tool_call_id: "call-1".into(),
+                    tool_name: "Shell".into(),
+                    args: json_struct(json!({"command": "false"})),
+                    raw_tool_call_args: None,
+                }],
+                ..Default::default()
+            },
+            pb::InferenceCoreMessage {
+                role: pb::InferenceMessageRole::Tool as i32,
+                content: Some(pb::inference_core_message::Content::ToolContent(
+                    pb::InferenceToolResultContent {
+                        parts: vec![pb::InferenceToolResultPart {
+                            tool_call_id: "call-1".into(),
+                            tool_name: "Shell".into(),
+                            result: Some(prost_value(&json!("exit code 7"))),
+                            is_error: true,
+                            experimental_content: Vec::new(),
+                            provider_options: None,
+                            cursor_tool_call_is_error: None,
+                        }],
+                    },
+                )),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    inference::run(
+        store,
+        Arc::new(provider.clone()),
+        hub,
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request,
+        },
+    )
+    .await
+    .unwrap();
+
+    let requests = provider.requests();
+    let ProjectedContent::ToolResult(result) = &requests[0].history[2].content else {
+        panic!("tool result projection expected");
+    };
+    assert!(result.is_error);
+    assert_eq!(result.content, "exit code 7");
+}
