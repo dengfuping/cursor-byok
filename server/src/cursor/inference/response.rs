@@ -19,7 +19,6 @@ use pb::inference_stream_response::Response;
 use pb::run_inference_server_message::Message as Server;
 
 const ASSISTANT_ROLE: i32 = 2;
-const INVOCATION_CODE_INTERNAL: i32 = 13;
 
 /// The Cursor client uses the response_info message over its own buffer as
 /// the canonical assistant message. Keep the same text/tool/reasoning data
@@ -349,12 +348,10 @@ impl Encoder {
             ..Default::default()
         })
         .await;
-        self.end(Some(pb::RunInferenceInvocationError {
-            code: INVOCATION_CODE_INTERNAL,
-            message: message.into(),
-            ..Default::default()
-        }))
-        .await
+        // 3.35.4's invocation queue throws its terminal error after yielding
+        // queued frames, replacing the stream error that carries the input-token
+        // limit classification. End cleanly so the client keeps that error.
+        self.end(None).await
     }
 
     async fn end(&self, error: Option<pb::RunInferenceInvocationError>) -> Result<()> {

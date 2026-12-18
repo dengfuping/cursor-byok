@@ -713,3 +713,68 @@ fn gzip_compressed_invoke_model_decodes_to_the_same_inference_request() {
     let decoded = inference::decode_invoke_request(&invoke).unwrap().unwrap();
     assert_eq!(decoded, original);
 }
+
+#[tokio::test]
+async fn context_overflow_stream_error_is_not_overridden_by_a_terminal_invocation_error() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push_error(cursor_server::Error::Provider(
+        "provider error: context_length_exceeded: maximum context length exceeded".into(),
+    ));
+    let hub = InferenceHub::default();
+    let request = pb::InferenceStreamRequest {
+        messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+        ..Default::default()
+    };
+
+    let error = inference::run(
+        store,
+        Arc::new(provider),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("context_length_exceeded"));
+
+    let frames = server_frames(&hub).await;
+    let inner = responses(&frames);
+    let stream_error = inner
+        .iter()
+        .find_map(|response| match response.response.as_ref() {
+            Some(pb::inference_stream_response::Response::Error(error)) => Some(error),
+            _ => None,
+        })
+        .expect("stream error");
+    assert!(stream_error.is_input_token_limit_error);
+    assert_eq!(
+        stream_error.error_type,
+        pb::InferenceStreamErrorType::InputTokenLimit as i32
+    );
+    assert_eq!(stream_error.code, "context_length_exceeded");
+
+    let ends: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| match frame.message.as_ref() {
+            Some(pb::run_inference_server_message::Message::InvocationEnd(end)) => Some(end),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends.len(), 1);
+    assert!(
+        ends[0].error.is_none(),
+        "a terminal error would replace the input-token-limit stream error in Cursor's queue"
+    );
+}
