@@ -2237,3 +2237,159 @@ async fn content_parts_cover_file_images_default_mime_non_utf8_and_none() {
         "{error}"
     );
 }
+
+#[tokio::test]
+async fn out_of_order_tool_call_end_queues_inactive_completion_until_active_finishes() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "call-a".into(),
+            name: "Read".into(),
+        },
+        ModelEvent::ToolCallStart {
+            index: 1,
+            call_id: "call-b".into(),
+            name: "Read".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: "{\"path\":\"a.ts\"}".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 1,
+            delta: "{\"path\":\"b.ts\"}".into(),
+        },
+        ModelEvent::ToolCallEnd { index: 1 },
+        ModelEvent::ToolCallEnd { index: 0 },
+        ModelEvent::Done(FinishReason::ToolUse),
+    ]);
+    let hub = InferenceHub::default();
+    inference::run(
+        store,
+        Arc::new(provider),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request: pb::InferenceStreamRequest {
+                messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+
+    let frames = server_frames(&hub).await;
+    let inner = responses(&frames);
+    let complete: Vec<_> = inner
+        .iter()
+        .filter_map(|response| match response.response.as_ref() {
+            Some(pb::inference_stream_response::Response::ToolCallPart(part))
+                if part.is_complete =>
+            {
+                Some(part.tool_call_id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(complete, vec!["call-a", "call-b"]);
+}
+
+#[tokio::test]
+async fn provider_replay_state_populates_response_info_reasoning_parts() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let cases = [
+        (
+            "anthropic",
+            json!({"blocks": [
+                {"type": "thinking", "thinking": "anthropic thought", "signature": "sig"},
+                {"type": "redacted_thinking", "data": "encrypted"},
+                {"type": "skipped"}
+            ]}),
+            vec!["anthropic thought", ""],
+        ),
+        (
+            "openai_responses",
+            json!({"items": [
+                {"type": "reasoning", "summary": [{"text": "sum"}], "content": [{"text": "content"}]}
+            ]}),
+            vec!["sumcontent"],
+        ),
+        (
+            "openai_chat",
+            json!({"reasoning_content": "chat thought"}),
+            vec!["chat thought"],
+        ),
+    ];
+    for (index, (provider_kind, value, expected)) in cases.into_iter().enumerate() {
+        let provider = fake_provider::FakeProvider::default();
+        provider.push(vec![
+            ModelEvent::Start {
+                model_call_id: format!("provider-call-{index}"),
+            },
+            ModelEvent::ProviderReplayState(ProviderReplayState {
+                provider_kind: provider_kind.into(),
+                value,
+            }),
+            ModelEvent::TextStart,
+            ModelEvent::TextDelta("answer".into()),
+            ModelEvent::TextEnd,
+            ModelEvent::Done(FinishReason::Stop),
+        ]);
+        let hub = InferenceHub::default();
+        inference::run(
+            store.clone(),
+            Arc::new(provider),
+            hub.clone(),
+            Invocation {
+                request_id: "request".into(),
+                invocation_id: format!("invocation-{index}"),
+                conversation_id: "conversation".into(),
+                resolved_model: Some(model.model_hash.clone()),
+                requested_model: None,
+                request: pb::InferenceStreamRequest {
+                    messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+                    ..Default::default()
+                },
+            },
+        )
+        .await
+        .unwrap();
+        let frames = server_frames(&hub).await;
+        let inner = responses(&frames);
+        let info = inner
+            .iter()
+            .find_map(|response| match response.response.as_ref() {
+                Some(pb::inference_stream_response::Response::ResponseInfo(info)) => Some(info),
+                _ => None,
+            })
+            .expect("response_info");
+        let reasoning = &info.messages[0].reasoning_parts;
+        let actual: Vec<&str> = reasoning.iter().map(|part| part.text.as_str()).collect();
+        assert_eq!(actual, expected, "{provider_kind}");
+        if provider_kind == "anthropic" {
+            assert_eq!(reasoning[0].signature.as_deref(), Some("sig"));
+            assert!(reasoning[1].is_redacted);
+            assert_eq!(reasoning[1].redacted_data.as_deref(), Some("encrypted"));
+        }
+    }
+}
