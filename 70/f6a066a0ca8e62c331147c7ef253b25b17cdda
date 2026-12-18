@@ -1,0 +1,16 @@
+server/src/cursor/inference/response.rs
+  h_f99a5e82bb4645 693-726
+server/src/cursor/transport/inference.rs
+  h_f99a5e82bb4645 244-257
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "70f6a066a0ca8e62c331147c7ef253b25b17cdda",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}
