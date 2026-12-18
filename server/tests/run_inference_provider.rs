@@ -2393,3 +2393,166 @@ async fn provider_replay_state_populates_response_info_reasoning_parts() {
         }
     }
 }
+
+#[tokio::test]
+async fn message_content_fallbacks_and_tool_schema_variants_project_correctly() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let hub = InferenceHub::default();
+    let system_parts = pb::InferenceCoreMessage {
+        role: pb::InferenceMessageRole::System as i32,
+        content: Some(pb::inference_core_message::Content::Parts(
+            pb::InferenceContentParts {
+                parts: vec![
+                    pb::InferenceContentPart {
+                        part: Some(pb::inference_content_part::Part::Text(
+                            pb::InferenceTextPart {
+                                text: "sys".into(),
+                                ..Default::default()
+                            },
+                        )),
+                    },
+                    pb::InferenceContentPart {
+                        part: Some(pb::inference_content_part::Part::Text(
+                            pb::InferenceTextPart {
+                                text: "1".into(),
+                                ..Default::default()
+                            },
+                        )),
+                    },
+                ],
+            },
+        )),
+        ..Default::default()
+    };
+    let user_fallback = pb::InferenceCoreMessage {
+        role: pb::InferenceMessageRole::User as i32,
+        assistant_text_parts: vec!["user ".into(), "part".into()],
+        ..Default::default()
+    };
+    let tool_text_without_content = pb::InferenceCoreMessage {
+        role: pb::InferenceMessageRole::Tool as i32,
+        content: Some(pb::inference_core_message::Content::Text(
+            "tool note".into(),
+        )),
+        ..Default::default()
+    };
+    let tool_results = pb::InferenceCoreMessage {
+        role: pb::InferenceMessageRole::Tool as i32,
+        content: Some(pb::inference_core_message::Content::ToolContent(
+            pb::InferenceToolResultContent {
+                parts: vec![
+                    pb::InferenceToolResultPart {
+                        tool_call_id: "call-none".into(),
+                        tool_name: "Shell".into(),
+                        result: None,
+                        is_error: false,
+                        experimental_content: Vec::new(),
+                        provider_options: None,
+                        cursor_tool_call_is_error: None,
+                    },
+                    pb::InferenceToolResultPart {
+                        tool_call_id: "call-num".into(),
+                        tool_name: "Shell".into(),
+                        result: Some(prost_value(&json!(42))),
+                        is_error: false,
+                        experimental_content: Vec::new(),
+                        provider_options: None,
+                        cursor_tool_call_is_error: None,
+                    },
+                ],
+            },
+        )),
+        ..Default::default()
+    };
+    let tool = |name: &str, parameters| pb::InferenceAgentTool {
+        name: name.into(),
+        description: "tool".into(),
+        parameters,
+        ..Default::default()
+    };
+    let request = pb::InferenceStreamRequest {
+        messages: vec![
+            system_parts,
+            text_message(pb::InferenceMessageRole::System, "sys2"),
+            user_fallback,
+            tool_text_without_content,
+            tool_results,
+        ],
+        tools: vec![
+            tool("", None),
+            tool("NoSchema", None),
+            tool(
+                "Wrapped",
+                json_struct(json!({"jsonSchema": {"type": "object", "properties": {}}})),
+            ),
+            tool(
+                "Raw",
+                json_struct(json!({"type": "object", "properties": {}})),
+            ),
+        ],
+        ..Default::default()
+    };
+    inference::run(
+        store,
+        Arc::new(provider.clone()),
+        hub,
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request,
+        },
+    )
+    .await
+    .unwrap();
+
+    let asked = &provider.requests()[0];
+    assert_eq!(asked.prompt.instructions, "sys1\n\nsys2");
+    assert_eq!(asked.prompt.tools.len(), 3);
+    assert_eq!(asked.prompt.tools[0].name, "NoSchema");
+    assert_eq!(
+        asked.prompt.tools[0].parameters,
+        json!({"type": "object", "properties": {}})
+    );
+    assert_eq!(asked.prompt.tools[1].name, "Wrapped");
+    assert_eq!(
+        asked.prompt.tools[1].parameters,
+        json!({"type": "object", "properties": {}})
+    );
+    assert_eq!(asked.prompt.tools[2].name, "Raw");
+
+    assert_eq!(asked.history.len(), 4);
+    assert!(matches!(
+        &asked.history[0].content,
+        ProjectedContent::Parts(parts)
+            if matches!(&parts[0], ContentPart::Text { text } if text == "user part")
+    ));
+    assert_eq!(asked.history[1].role, Role::Tool);
+    assert!(matches!(
+        &asked.history[1].content,
+        ProjectedContent::Parts(parts)
+            if matches!(&parts[0], ContentPart::Text { text } if text == "tool note")
+    ));
+    let ProjectedContent::ToolResult(empty) = &asked.history[2].content else {
+        panic!("empty tool result expected");
+    };
+    assert_eq!(empty.content, "");
+    let ProjectedContent::ToolResult(number) = &asked.history[3].content else {
+        panic!("numeric tool result expected");
+    };
+    assert_eq!(number.content, "42.0");
+}
