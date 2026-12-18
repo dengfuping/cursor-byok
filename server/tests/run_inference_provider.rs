@@ -1037,3 +1037,165 @@ async fn empty_provider_completion_omits_response_info() {
         Some(pb::run_inference_server_message::Message::InvocationEnd(_))
     )));
 }
+
+#[tokio::test]
+async fn generic_provider_error_is_not_classified_as_input_token_limit_and_has_no_terminal_error() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push_error(cursor_server::Error::Provider(
+        "429 Too Many Requests".into(),
+    ));
+    let hub = InferenceHub::default();
+    let request = pb::InferenceStreamRequest {
+        messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+        ..Default::default()
+    };
+    inference::run(
+        store,
+        Arc::new(provider),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request,
+        },
+    )
+    .await
+    .unwrap_err();
+
+    let frames = server_frames(&hub).await;
+    let inner = responses(&frames);
+    let stream_error = inner
+        .iter()
+        .find_map(|response| match response.response.as_ref() {
+            Some(pb::inference_stream_response::Response::Error(error)) => Some(error),
+            _ => None,
+        })
+        .expect("stream error");
+    assert!(!stream_error.is_input_token_limit_error);
+    assert_eq!(stream_error.error_type, 0);
+    assert_eq!(stream_error.code, "");
+    let ends: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| match frame.message.as_ref() {
+            Some(pb::run_inference_server_message::Message::InvocationEnd(end)) => Some(end),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends.len(), 1);
+    assert!(ends[0].error.is_none());
+}
+
+#[tokio::test]
+async fn gzip_compressed_invoke_model_runs_through_the_bidi_handler_to_completion() {
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("gzip ok".into()),
+        ModelEvent::TextEnd,
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let assets = cursor_server::cursor::prompting::PromptAssets::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("prompt/cursor")
+            .as_path(),
+    )
+    .unwrap();
+    let registry = cursor_server::cursor::TransportRegistry::new(
+        store,
+        Arc::new(provider),
+        cursor_server::cursor::prompting::PromptCompiler::new(assets),
+    );
+    let run = pb::RunInferenceRunRequest {
+        conversation_id: "conversation".into(),
+        requested_model: Some(pb::InferenceRequestedModel {
+            model_id: model.model_hash.clone(),
+            ..Default::default()
+        }),
+        agent_mode: Some("agent".into()),
+        turn_agent_mode: Some("agent".into()),
+        ..Default::default()
+    };
+    cursor_server::api::cursor::bidi::handle_inference(
+        &registry,
+        "request",
+        cursor_server::cursor::protocol::inference::Frame::RunRequest(Box::new(run)),
+    )
+    .await
+    .unwrap();
+
+    let original = pb::InferenceStreamRequest {
+        messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+        ..Default::default()
+    };
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&original.encode_to_vec()).unwrap();
+    let compressed = encoder.finish().unwrap();
+    let invoke = pb::RunInferenceInvokeModel {
+        invocation_id: "invocation".into(),
+        compressed_request: Some(pb::RunInferenceCompressedRequest {
+            encoding: pb::RunInferenceRequestEncoding::Gzip as i32,
+            decoded_size: original.encoded_len() as u32,
+            data: compressed,
+        }),
+        ..Default::default()
+    };
+    let (queued, mut receiver) = registry.inference().subscribe("request").await;
+    assert!(!queued.is_empty(), "run_ready is queued first");
+    cursor_server::api::cursor::bidi::handle_inference(
+        &registry,
+        "request",
+        cursor_server::cursor::protocol::inference::Frame::InvokeModel(Box::new(invoke)),
+    )
+    .await
+    .unwrap();
+
+    let mut text = String::new();
+    let mut saw_end = false;
+    while !saw_end {
+        let bytes = tokio::time::timeout(std::time::Duration::from_secs(3), receiver.recv())
+            .await
+            .expect("invocation frame timeout")
+            .expect("invocation receiver closed");
+        let frame = pb::RunInferenceServerMessage::decode(&bytes[5..]).unwrap();
+        match frame.message {
+            Some(pb::run_inference_server_message::Message::InvocationResponse(response)) => {
+                if let Some(pb::inference_stream_response::Response::TextPart(part)) =
+                    response.response.and_then(|response| response.response)
+                {
+                    if !part.is_final {
+                        text.push_str(&part.text);
+                    }
+                }
+            }
+            Some(pb::run_inference_server_message::Message::InvocationEnd(end)) => {
+                assert_eq!(end.invocation_id, "invocation");
+                assert!(end.error.is_none());
+                saw_end = true;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(text, "gzip ok");
+    assert!(registry.inference().is_active("request").await);
+}
