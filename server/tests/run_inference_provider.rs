@@ -1199,3 +1199,137 @@ async fn gzip_compressed_invoke_model_runs_through_the_bidi_handler_to_completio
     assert_eq!(text, "gzip ok");
     assert!(registry.inference().is_active("request").await);
 }
+
+#[tokio::test]
+async fn partial_text_before_provider_error_is_streamed_without_response_info() {
+    use cursor_server::provider::ModelEvent::*;
+
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push_results(vec![
+        Ok(Start {
+            model_call_id: "provider-call".into(),
+        }),
+        Ok(TextStart),
+        Ok(TextDelta("partial".into())),
+        Err(cursor_server::Error::Provider(
+            "connection reset by peer".into(),
+        )),
+    ]);
+    let hub = InferenceHub::default();
+    let request = pb::InferenceStreamRequest {
+        messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+        ..Default::default()
+    };
+    inference::run(
+        store,
+        Arc::new(provider),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request,
+        },
+    )
+    .await
+    .unwrap_err();
+
+    let frames = server_frames(&hub).await;
+    let inner = responses(&frames);
+    let text: String = inner
+        .iter()
+        .filter_map(|response| match response.response.as_ref() {
+            Some(pb::inference_stream_response::Response::TextPart(part)) if !part.is_final => {
+                Some(part.text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "partial");
+    assert!(inner.iter().any(|response| matches!(
+        response.response.as_ref(),
+        Some(pb::inference_stream_response::Response::Error(_))
+    )));
+    assert!(inner.iter().all(|response| !matches!(
+        response.response.as_ref(),
+        Some(pb::inference_stream_response::Response::ResponseInfo(_))
+    )));
+    assert!(matches!(
+        frames.last().and_then(|frame| frame.message.as_ref()),
+        Some(pb::run_inference_server_message::Message::InvocationEnd(end)) if end.error.is_none()
+    ));
+}
+
+#[tokio::test]
+async fn malformed_tool_arguments_are_preserved_as_raw_args_for_client_validation() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let malformed = "{\"command\":";
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "call-1".into(),
+            name: "Shell".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: malformed.into(),
+        },
+        ModelEvent::ToolCallEnd { index: 0 },
+        ModelEvent::Done(FinishReason::ToolUse),
+    ]);
+    let hub = InferenceHub::default();
+    let request = pb::InferenceStreamRequest {
+        messages: vec![text_message(pb::InferenceMessageRole::User, "hello")],
+        ..Default::default()
+    };
+    inference::run(
+        store,
+        Arc::new(provider),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request,
+        },
+    )
+    .await
+    .unwrap();
+
+    let frames = server_frames(&hub).await;
+    let inner = responses(&frames);
+    assert!(inner.iter().any(|response| matches!(
+        response.response.as_ref(),
+        Some(pb::inference_stream_response::Response::ToolCallPart(part))
+            if part.is_complete && part.args == malformed
+    )));
+    let info = inner
+        .iter()
+        .find_map(|response| match response.response.as_ref() {
+            Some(pb::inference_stream_response::Response::ResponseInfo(info)) => Some(info),
+            _ => None,
+        })
+        .expect("response_info");
+    let call = &info.messages[0].tool_calls[0];
+    assert!(call.args.is_none());
+    assert_eq!(call.raw_tool_call_args.as_deref(), Some(malformed));
+}
