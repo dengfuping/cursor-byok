@@ -426,3 +426,103 @@ pub(super) fn reasoning_replay_state(
         ProviderType::Plugin => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_kind_names_every_provider_protocol() {
+        assert_eq!(replay_kind(ProviderType::Anthropic), "anthropic");
+        assert_eq!(
+            replay_kind(ProviderType::OpenAiResponses),
+            "openai_responses"
+        );
+        assert_eq!(replay_kind(ProviderType::OpenAiChat), "openai_chat");
+        assert_eq!(replay_kind(ProviderType::Plugin), "plugin");
+    }
+
+    #[test]
+    fn reasoning_replay_state_covers_anthropic_blocks_and_empty_parts() {
+        let parts = vec![
+            pb::InferenceReasoningPart {
+                text: "thought".into(),
+                signature: Some("sig-1".into()),
+                ..Default::default()
+            },
+            pb::InferenceReasoningPart {
+                is_redacted: true,
+                redacted_data: Some("encrypted".into()),
+                ..Default::default()
+            },
+            pb::InferenceReasoningPart {
+                text: "unsigned-is-skipped".into(),
+                ..Default::default()
+            },
+        ];
+        let state =
+            reasoning_replay_state(ProviderType::Anthropic, &parts).expect("anthropic state");
+        assert_eq!(state.provider_kind, "anthropic");
+        assert_eq!(state.value["blocks"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            state.value["blocks"][0],
+            serde_json::json!({"type": "thinking", "thinking": "thought", "signature": "sig-1"})
+        );
+        assert_eq!(
+            state.value["blocks"][1],
+            serde_json::json!({"type": "redacted_thinking", "data": "encrypted"})
+        );
+        assert!(reasoning_replay_state(ProviderType::Anthropic, &[]).is_none());
+        assert!(reasoning_replay_state(
+            ProviderType::Anthropic,
+            &[pb::InferenceReasoningPart {
+                text: "unsigned".into(),
+                ..Default::default()
+            }]
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn reasoning_replay_state_covers_openai_responses_openai_chat_and_plugin() {
+        let reasoning_item = serde_json::to_string(&serde_json::json!({
+            "type": "reasoning",
+            "id": "rs_1",
+            "encrypted_content": "enc"
+        }))
+        .unwrap();
+        let parts = vec![
+            pb::InferenceReasoningPart {
+                text: "thought".into(),
+                signature: Some(reasoning_item),
+                ..Default::default()
+            },
+            pb::InferenceReasoningPart {
+                text: "ignored".into(),
+                signature: Some(
+                    serde_json::to_string(&serde_json::json!({"type": "message"})).unwrap(),
+                ),
+                ..Default::default()
+            },
+            pb::InferenceReasoningPart {
+                signature: Some("not-json".into()),
+                ..Default::default()
+            },
+        ];
+        let state =
+            reasoning_replay_state(ProviderType::OpenAiResponses, &parts).expect("responses state");
+        assert_eq!(state.provider_kind, "openai_responses");
+        assert_eq!(state.value["items"].as_array().unwrap().len(), 1);
+        assert_eq!(state.value["items"][0]["id"], serde_json::json!("rs_1"));
+
+        let chat = reasoning_replay_state(ProviderType::OpenAiChat, &parts).expect("chat state");
+        assert_eq!(chat.provider_kind, "openai_chat");
+        assert_eq!(
+            chat.value["reasoning_content"],
+            serde_json::json!("thoughtignored")
+        );
+
+        assert!(reasoning_replay_state(ProviderType::Plugin, &parts).is_none());
+        assert!(reasoning_replay_state(ProviderType::OpenAiChat, &[]).is_none());
+    }
+}

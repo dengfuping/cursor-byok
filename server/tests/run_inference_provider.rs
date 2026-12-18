@@ -2121,3 +2121,119 @@ fn decode_invoke_request_rejects_oversized_gzip_output_and_invalid_protobuf() {
         "{error}"
     );
 }
+
+#[tokio::test]
+async fn content_parts_cover_file_images_default_mime_non_utf8_and_none() {
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .create_model(&model_input(ModelType::OpenAi, OPENAI_CHAT_ENDPOINT))
+        .await
+        .unwrap();
+    let model = store.models().await.unwrap().into_iter().next().unwrap();
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "provider-call".into(),
+        },
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let hub = InferenceHub::default();
+    let parts = pb::InferenceContentParts {
+        parts: vec![
+            pb::InferenceContentPart {
+                part: Some(pb::inference_content_part::Part::File(
+                    pb::InferenceFilePart {
+                        data: "iVBORw0KGgo=".into(),
+                        media_type: "image/png".into(),
+                        filename: None,
+                        ..Default::default()
+                    },
+                )),
+            },
+            pb::InferenceContentPart {
+                part: Some(pb::inference_content_part::Part::Image(
+                    pb::InferenceImagePart {
+                        data: "iVBORw0KGgo=".into(),
+                        mime_type: None,
+                        ..Default::default()
+                    },
+                )),
+            },
+            pb::InferenceContentPart { part: None },
+        ],
+    };
+    inference::run(
+        store.clone(),
+        Arc::new(provider.clone()),
+        hub.clone(),
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invocation".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request: pb::InferenceStreamRequest {
+                messages: vec![pb::InferenceCoreMessage {
+                    role: pb::InferenceMessageRole::User as i32,
+                    content: Some(pb::inference_core_message::Content::Parts(parts)),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+
+    let ProjectedContent::Parts(parts) = &provider.requests()[0].history[0].content else {
+        panic!("content parts expected");
+    };
+    assert_eq!(parts.len(), 2);
+    assert!(matches!(
+        &parts[0],
+        ContentPart::Image { mime_type, data } if mime_type == "image/png" && data == b"\x89PNG\r\n\x1a\n"
+    ));
+    assert!(matches!(
+        &parts[1],
+        ContentPart::Image { mime_type, data } if mime_type == "image/png" && data == b"\x89PNG\r\n\x1a\n"
+    ));
+
+    let invalid = pb::InferenceContentParts {
+        parts: vec![pb::InferenceContentPart {
+            part: Some(pb::inference_content_part::Part::File(
+                pb::InferenceFilePart {
+                    data: "//8=".into(),
+                    media_type: "text/plain".into(),
+                    filename: Some("bad.txt".into()),
+                    ..Default::default()
+                },
+            )),
+        }],
+    };
+    let error = inference::run(
+        store,
+        Arc::new(provider),
+        hub,
+        Invocation {
+            request_id: "request".into(),
+            invocation_id: "invalid-file".into(),
+            conversation_id: "conversation".into(),
+            resolved_model: Some(model.model_hash.clone()),
+            requested_model: None,
+            request: pb::InferenceStreamRequest {
+                messages: vec![pb::InferenceCoreMessage {
+                    role: pb::InferenceMessageRole::User as i32,
+                    content: Some(pb::inference_core_message::Content::Parts(invalid)),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("inference file is not UTF-8"),
+        "{error}"
+    );
+}
