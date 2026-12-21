@@ -1,0 +1,18 @@
+protocols/cursor/agent_v1.proto
+  h_f99a5e82bb4645 888-891
+server/src/cursor/compile/insert_messages.rs
+  h_f99a5e82bb4645 93-106,118,170,184-188,203-204,209-240,255-328
+server/tests/conversation_delivery.rs
+  h_f99a5e82bb4645 348-473,497,691-713,721,742-776
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.0",
+  "base_commit_sha": "b74bd3babcc2bdfc9e0a38bd8f6aca9bd407ce27",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}

@@ -1,0 +1,32 @@
+cursor.md
+  h_f99a5e82bb4645 22,28-32,119,229-230
+server/Cargo.toml
+  h_f99a5e82bb4645 27
+server/src/api/cursor/bidi.rs
+  h_f99a5e82bb4645 229-251,253-254,258,275,289,311-334
+server/src/cursor/inference.rs
+  h_f99a5e82bb4645 4-6,11-12,20-23,31-32,49,63-64,66-69,78-86,88-91,93-94,96-128,130-135,137-155,157-158,160-210,212-304,322-328,338
+server/src/cursor/inference/request.rs
+  h_f99a5e82bb4645 1-428
+server/src/cursor/inference/response.rs
+  h_f99a5e82bb4645 1-692
+server/src/cursor/inference/values.rs
+  h_f99a5e82bb4645 1-54
+server/src/cursor/protocol/inference.rs
+  h_f99a5e82bb4645 24,59-61,79-81
+server/src/cursor/transport/inference.rs
+  h_f99a5e82bb4645 27,93-115
+server/tests/run_inference_provider.rs
+  h_f99a5e82bb4645 1-715
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "ab74118b9c492a07222ed89024e784073aba21bc",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}

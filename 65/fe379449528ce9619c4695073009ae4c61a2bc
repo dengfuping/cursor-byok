@@ -1,0 +1,14 @@
+server/tests/run_inference_provider.rs
+  h_f99a5e82bb4645 1040-1201
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "65fe379449528ce9619c4695073009ae4c61a2bc",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}

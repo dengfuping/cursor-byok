@@ -1,0 +1,66 @@
+cursor.md
+  h_f99a5e82bb4645 22,28-32,118-119,229-230
+protocols/cursor/inference_v1.proto
+  h_f99a5e82bb4645 1-859
+server/Cargo.toml
+  h_f99a5e82bb4645 27
+server/build.rs
+  h_f99a5e82bb4645 8,26-36
+server/src/api/cursor/bidi.rs
+  h_f99a5e82bb4645 6-7,155-398,403-416
+server/src/api/cursor/handlers.rs
+  h_f99a5e82bb4645 13,50-53,232-242,250-264
+server/src/api/cursor/inference_sse.rs
+  h_f99a5e82bb4645 1-87
+server/src/api/cursor/mod.rs
+  h_f99a5e82bb4645 5
+server/src/cursor/inference.rs
+  h_f99a5e82bb4645 1-475
+server/src/cursor/inference/request.rs
+  h_f99a5e82bb4645 1-528
+server/src/cursor/inference/response.rs
+  h_f99a5e82bb4645 1-723
+server/src/cursor/inference/values.rs
+  h_f99a5e82bb4645 1-114
+server/src/cursor/mod.rs
+  h_f99a5e82bb4645 6
+server/src/cursor/protocol/inference.rs
+  h_f99a5e82bb4645 1-127
+server/src/cursor/protocol/mod.rs
+  h_f99a5e82bb4645 5
+server/src/cursor/protocol/proto.rs
+  h_f99a5e82bb4645 9-15
+server/src/cursor/protocol/salvage.rs
+  h_f99a5e82bb4645 4-5,7-15,23-25,31-63,73-74,80-102,161,165-170,179-301
+server/src/cursor/services/analytics.rs
+  h_f99a5e82bb4645 18-24,62-67,72-175,294-384
+server/src/cursor/transport/inference.rs
+  h_f99a5e82bb4645 1-258
+server/src/cursor/transport/mod.rs
+  h_f99a5e82bb4645 5,12
+server/src/cursor/transport/registry.rs
+  h_f99a5e82bb4645 25,42-43,59-67,131-132
+server/src/local_app/proxy.rs
+  h_f99a5e82bb4645 162-163
+server/tests/bidi_decode.rs
+  h_f99a5e82bb4645 106-186,211-213,220-222,248-250,268-359,362,394,409,415
+server/tests/interrupt.rs
+  h_f99a5e82bb4645 2136-2251
+server/tests/run_inference_frames.rs
+  h_f99a5e82bb4645 1-129
+server/tests/run_inference_provider.rs
+  h_f99a5e82bb4645 1-2755
+server/tests/support/fake_provider.rs
+  h_f99a5e82bb4645 23,55-63,102-104
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "e6b781baadf26f4c00b623322c1316128c74bb3d",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}
