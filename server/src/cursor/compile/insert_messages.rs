@@ -56,11 +56,6 @@ pub(super) fn project(
                     completion.reason
                 ))
             })?;
-        if reason != pb::BackgroundTaskCompletionReason::TaskFinished {
-            // Progress and reparenting notifications are informational; the
-            // client batches them together with the real finish notification.
-            continue;
-        }
         if completion.task_id.is_empty() || completion.title.is_empty() {
             return Err(Error::Protocol(
                 "background task completion requires task_id and title".into(),
@@ -95,8 +90,20 @@ pub(super) fn project(
                 Error::Protocol("background task completion has no tool_call_id".into())
             })?;
         let task_identity = agent_id.unwrap_or(&completion.task_id);
-        let identity = format!("{}:{task_identity}:{tool_call_id}", kind.as_str_name());
-        let context = completion_context(completion, kind, agent_id)?;
+        let identity = if reason == pb::BackgroundTaskCompletionReason::TaskFinished {
+            format!("{}:{task_identity}:{tool_call_id}", kind.as_str_name())
+        } else {
+            // Progress and worker notifications can share a subagent id and
+            // tool call with the completion. Their task ids identify the
+            // individual notification.
+            format!(
+                "{}:{}:{tool_call_id}:{}",
+                kind.as_str_name(),
+                completion.task_id,
+                reason.as_str_name()
+            )
+        };
+        let context = completion_context(completion, kind, agent_id, reason)?;
         if completions
             .insert(identity.clone(), (completion, context))
             .is_some()
@@ -108,7 +115,7 @@ pub(super) fn project(
     }
 
     let (first, _) = completions.values().next().ok_or_else(|| {
-        Error::Protocol("background task notification contains no finished task".into())
+        Error::Protocol("background task completion action contains no completion".into())
     })?;
     let text = match (has_shell, has_subagent) {
         (true, false) => SHELL_FOLLOW_UP.into(),
@@ -160,6 +167,7 @@ fn completion_context(
     completion: &pb::BackgroundTaskCompletion,
     kind: pb::BackgroundTaskKind,
     agent_id: Option<&str>,
+    reason: pb::BackgroundTaskCompletionReason,
 ) -> Result<String> {
     let status = status(completion)?;
     let mut fields = vec![
@@ -172,9 +180,12 @@ fn completion_context(
             }
         ),
         format!("status: {}", status_name(status)),
-        format!("task_id: {}", completion.task_id),
-        format!("title: {}", completion.title),
     ];
+    if let Some(reason) = reason_name(reason) {
+        fields.push(format!("reason: {reason}"));
+    }
+    fields.push(format!("task_id: {}", completion.task_id));
+    fields.push(format!("title: {}", completion.title));
     optional_field(
         &mut fields,
         "tool_call_id",
@@ -189,9 +200,42 @@ fn completion_context(
     );
     optional_field(&mut fields, "thread_id", completion.thread_id.as_deref());
     Ok(format!(
-        "<system_notification>\nThe following task has finished. If you were already aware, ignore this notification and do not restate prior responses.\n\n<task>\n{}\n</task>\n</system_notification>",
+        "<system_notification>\n{}\n\n<task>\n{}\n</task>\n</system_notification>",
+        notification_heading(reason),
         fields.join("\n")
     ))
+}
+
+fn notification_heading(reason: pb::BackgroundTaskCompletionReason) -> &'static str {
+    use pb::BackgroundTaskCompletionReason as Reason;
+    match reason {
+        Reason::TaskProgress => {
+            "The following task has notified. If you were already aware, ignore this notification and do not restate prior responses."
+        }
+        Reason::WorkerMessage => {
+            "The following worker agent sent you a message. Its turn may still be running — this is not a completion."
+        }
+        Reason::WorkerNeedsAttention => {
+            "The following worker agent is paused waiting for the user to respond. Its turn is paused, not finished — this is not a completion."
+        }
+        Reason::ProjectSessionMessage => {
+            "The following message is from a teammate's agent in this Project. It is not a completion."
+        }
+        _ => {
+            "The following task has finished. If you were already aware, ignore this notification and do not restate prior responses."
+        }
+    }
+}
+
+fn reason_name(reason: pb::BackgroundTaskCompletionReason) -> Option<&'static str> {
+    use pb::BackgroundTaskCompletionReason as Reason;
+    match reason {
+        Reason::WorkerReparented => Some("worker_reparented"),
+        Reason::WorkerMessage => Some("worker_message"),
+        Reason::WorkerNeedsAttention => Some("worker_needs_attention"),
+        Reason::ProjectSessionMessage => Some("project_session_message"),
+        _ => None,
+    }
 }
 
 fn optional_field(fields: &mut Vec<String>, name: &str, value: Option<&str>) {
@@ -206,5 +250,79 @@ fn status_name(status: pb::BackgroundTaskStatus) -> &'static str {
         pb::BackgroundTaskStatus::Error => "error",
         pb::BackgroundTaskStatus::Aborted => "aborted",
         pb::BackgroundTaskStatus::Unspecified => unreachable!(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn completion(reason: pb::BackgroundTaskCompletionReason) -> pb::BackgroundTaskCompletion {
+        pb::BackgroundTaskCompletion {
+            task_id: "child:task_progress:1".into(),
+            kind: pb::BackgroundTaskKind::Subagent as i32,
+            status: pb::BackgroundTaskStatus::Success as i32,
+            title: "Inspect protocol".into(),
+            detail: Some("still working".into()),
+            reason: reason as i32,
+            subagent_id: Some("child".into()),
+            tool_call_id: Some("task-call".into()),
+            ..Default::default()
+        }
+    }
+
+    fn project_one(reason: pb::BackgroundTaskCompletionReason) -> Projection {
+        project(
+            &pb::BackgroundTaskCompletionAction {
+                completions: vec![completion(reason)],
+            },
+            pb::AgentMode::Agent as i32,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn progress_notifications_are_delivered_as_notifications() {
+        let projection = project_one(pb::BackgroundTaskCompletionReason::TaskProgress);
+        assert!(projection
+            .context
+            .contains("The following task has notified."));
+        assert!(projection.context.contains("detail: still working"));
+        assert_eq!(projection.turn_user.text, FOLLOW_UP);
+        assert!(projection
+            .turn_user
+            .message_id
+            .ends_with("BACKGROUND_TASK_COMPLETION_REASON_TASK_PROGRESS"));
+    }
+
+    #[test]
+    fn worker_notifications_keep_their_reason() {
+        let projection = project_one(pb::BackgroundTaskCompletionReason::WorkerMessage);
+        assert!(projection.context.contains("reason: worker_message"));
+        assert!(projection
+            .context
+            .contains("The following worker agent sent you a message."));
+    }
+
+    #[test]
+    fn progress_and_finished_completions_in_one_batch_do_not_collide() {
+        let mut finished = completion(pb::BackgroundTaskCompletionReason::TaskFinished);
+        finished.task_id = "child".into();
+        let projection = project(
+            &pb::BackgroundTaskCompletionAction {
+                completions: vec![
+                    completion(pb::BackgroundTaskCompletionReason::TaskProgress),
+                    finished,
+                ],
+            },
+            pb::AgentMode::Agent as i32,
+        )
+        .unwrap();
+        assert!(projection
+            .context
+            .contains("The following task has notified."));
+        assert!(projection
+            .context
+            .contains("The following task has finished."));
     }
 }

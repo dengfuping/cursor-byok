@@ -345,6 +345,132 @@ async fn background_shell_completion_wakes_the_parent_with_the_captured_notifica
     assert_eq!(metadata.task_id.as_deref(), Some("977679"));
 }
 
+#[tokio::test]
+async fn background_shell_progress_notification_wakes_the_parent() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(stop_response(
+        "shell-progress-wakeup",
+        "The pipeline reported a progress update.",
+    ));
+    let assets = PromptAssets::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("prompt/cursor")
+            .as_path(),
+    )
+    .unwrap();
+    let registry = TransportRegistry::new(
+        store.clone(),
+        Arc::new(provider.clone()),
+        PromptCompiler::new(assets),
+    );
+    let handle = registry
+        .get_or_create("shell-progress-completion-request")
+        .await
+        .unwrap();
+    drive_completion(
+        &handle,
+        shell_progress_completion_run(pb::ConversationStateStructure {
+            mode: Some(pb::AgentMode::Agent as i32),
+            ..Default::default()
+        }),
+    )
+    .await;
+
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 1);
+    let [runtime] = requests[0].history.as_slice() else {
+        panic!("Shell progress Run must add exactly one runtime message")
+    };
+    let ProjectedContent::Parts(parts) = &runtime.content else {
+        panic!("Shell progress context must be text")
+    };
+    let [ContentPart::Text { text }] = parts.as_slice() else {
+        panic!("Shell progress context must have one text part")
+    };
+    assert!(text.contains("The following task has notified."));
+    assert!(text.contains("kind: shell"));
+    assert!(text.contains("status: success"));
+    assert!(text.contains("task_id: 112547:task_progress:1"));
+    assert!(text.contains("detail: matched RELEASE_PIPE"));
+    assert!(text.contains(SHELL_FOLLOW_UP));
+
+    let messages = store
+        .load_current_messages(&cursor_server::model::ConversationId::new(
+            "parent-conversation",
+        ))
+        .await
+        .unwrap();
+    assert!(messages.iter().any(|message| {
+        message.runtime_event_id.as_deref()
+            == Some(
+                "background-completed:BACKGROUND_TASK_KIND_SHELL:112547:task_progress:1:shell-call:BACKGROUND_TASK_COMPLETION_REASON_TASK_PROGRESS",
+            )
+    }));
+}
+
+#[tokio::test]
+async fn background_progress_and_finished_notifications_can_share_a_batch() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(stop_response(
+        "mixed-batch-wakeup",
+        "handled the notification",
+    ));
+    let assets = PromptAssets::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("prompt/cursor")
+            .as_path(),
+    )
+    .unwrap();
+    let registry = TransportRegistry::new(
+        store,
+        Arc::new(provider.clone()),
+        PromptCompiler::new(assets),
+    );
+    let handle = registry
+        .get_or_create("mixed-progress-completion-request")
+        .await
+        .unwrap();
+    let message = background_completion_request(
+        pb::ConversationStateStructure::default(),
+        "mixed-progress-parent-run",
+        vec![
+            pb::BackgroundTaskCompletion {
+                task_id: "child-id:task_progress:1".into(),
+                kind: pb::BackgroundTaskKind::Subagent as i32,
+                status: pb::BackgroundTaskStatus::Success as i32,
+                title: "Inspect protocol".into(),
+                detail: Some("still working".into()),
+                reason: pb::BackgroundTaskCompletionReason::TaskProgress as i32,
+                subagent_id: Some("child-id".into()),
+                tool_call_id: Some("task-call".into()),
+                ..Default::default()
+            },
+            pb::BackgroundTaskCompletion {
+                task_id: "child-id".into(),
+                kind: pb::BackgroundTaskKind::Subagent as i32,
+                status: pb::BackgroundTaskStatus::Success as i32,
+                title: "Inspect protocol".into(),
+                detail: Some("child result".into()),
+                reason: pb::BackgroundTaskCompletionReason::TaskFinished as i32,
+                subagent_id: Some("child-id".into()),
+                tool_call_id: Some("task-call".into()),
+                ..Default::default()
+            },
+        ],
+    );
+    drive_completion(&handle, message).await;
+
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 1);
+    let history = serde_json::to_string(&requests[0].history).unwrap();
+    assert!(history.contains("The following task has notified."));
+    assert!(history.contains("The following task has finished."));
+    assert!(history.contains("still working"));
+    assert!(history.contains("child result"));
+}
+
 async fn drive_completion(
     handle: &TransportHandle,
     message: pb::AgentClientMessage,
@@ -368,6 +494,7 @@ async fn drive_completion(
             .unwrap();
         let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
         if flags & connect::END_STREAM_FLAG != 0 {
+            assert_eq!(payload.as_ref(), b"{}", "completion transport failed");
             break;
         }
         let server = pb::AgentServerMessage::decode(payload).unwrap();
@@ -562,26 +689,36 @@ fn completion_run_with_detail(
     conversation_state: pb::ConversationStateStructure,
     detail: &str,
 ) -> pb::AgentClientMessage {
+    background_completion_request(
+        conversation_state,
+        run_id,
+        vec![pb::BackgroundTaskCompletion {
+            task_id: child_id.into(),
+            kind: pb::BackgroundTaskKind::Subagent as i32,
+            status: pb::BackgroundTaskStatus::Success as i32,
+            title: "Inspect protocol".into(),
+            detail: Some(detail.into()),
+            output_path: Some("/tmp/child.jsonl".into()),
+            reason: pb::BackgroundTaskCompletionReason::TaskFinished as i32,
+            subagent_id: Some(child_id.into()),
+            tool_call_id: Some("task-call".into()),
+            ..Default::default()
+        }],
+    )
+}
+
+fn background_completion_request(
+    conversation_state: pb::ConversationStateStructure,
+    run_id: &str,
+    completions: Vec<pb::BackgroundTaskCompletion>,
+) -> pb::AgentClientMessage {
     pb::AgentClientMessage {
         message: Some(pb::agent_client_message::Message::RunRequest(
             pb::AgentRunRequest {
                 action: Some(pb::ConversationAction {
                     action: Some(
                         pb::conversation_action::Action::BackgroundTaskCompletionAction(
-                            pb::BackgroundTaskCompletionAction {
-                                completions: vec![pb::BackgroundTaskCompletion {
-                                    task_id: child_id.into(),
-                                    kind: pb::BackgroundTaskKind::Subagent as i32,
-                                    status: pb::BackgroundTaskStatus::Success as i32,
-                                    title: "Inspect protocol".into(),
-                                    detail: Some(detail.into()),
-                                    output_path: Some("/tmp/child.jsonl".into()),
-                                    reason: pb::BackgroundTaskCompletionReason::TaskFinished as i32,
-                                    subagent_id: Some(child_id.into()),
-                                    tool_call_id: Some("task-call".into()),
-                                    ..Default::default()
-                                }],
-                            },
+                            pb::BackgroundTaskCompletionAction { completions },
                         ),
                     ),
                     ..Default::default()
@@ -602,40 +739,41 @@ fn completion_run_with_detail(
 fn shell_completion_run(
     conversation_state: pb::ConversationStateStructure,
 ) -> pb::AgentClientMessage {
-    pb::AgentClientMessage {
-        message: Some(pb::agent_client_message::Message::RunRequest(
-            pb::AgentRunRequest {
-                action: Some(pb::ConversationAction {
-                    action: Some(
-                        pb::conversation_action::Action::BackgroundTaskCompletionAction(
-                            pb::BackgroundTaskCompletionAction {
-                                completions: vec![pb::BackgroundTaskCompletion {
-                                    task_id: "977679".into(),
-                                    kind: pb::BackgroundTaskKind::Shell as i32,
-                                    status: pb::BackgroundTaskStatus::Aborted as i32,
-                                    title: "Start Python HTTP server on 9000".into(),
-                                    detail: Some("terminated_by_user".into()),
-                                    output_path: Some("/tmp/977679.txt".into()),
-                                    reason: pb::BackgroundTaskCompletionReason::TaskFinished as i32,
-                                    tool_call_id: Some("shell-call".into()),
-                                    ..Default::default()
-                                }],
-                            },
-                        ),
-                    ),
-                    ..Default::default()
-                }),
-                conversation_id: Some("parent-conversation".into()),
-                requested_model: Some(pb::RequestedModel {
-                    model_id: "test-model".into(),
-                    ..Default::default()
-                }),
-                conversation_state: Some(conversation_state),
-                run_id: Some("shell-parent-run".into()),
-                ..Default::default()
-            },
-        )),
-    }
+    background_completion_request(
+        conversation_state,
+        "shell-parent-run",
+        vec![pb::BackgroundTaskCompletion {
+            task_id: "977679".into(),
+            kind: pb::BackgroundTaskKind::Shell as i32,
+            status: pb::BackgroundTaskStatus::Aborted as i32,
+            title: "Start Python HTTP server on 9000".into(),
+            detail: Some("terminated_by_user".into()),
+            output_path: Some("/tmp/977679.txt".into()),
+            reason: pb::BackgroundTaskCompletionReason::TaskFinished as i32,
+            tool_call_id: Some("shell-call".into()),
+            ..Default::default()
+        }],
+    )
+}
+
+fn shell_progress_completion_run(
+    conversation_state: pb::ConversationStateStructure,
+) -> pb::AgentClientMessage {
+    background_completion_request(
+        conversation_state,
+        "shell-progress-parent-run",
+        vec![pb::BackgroundTaskCompletion {
+            task_id: "112547:task_progress:1".into(),
+            kind: pb::BackgroundTaskKind::Shell as i32,
+            status: pb::BackgroundTaskStatus::Success as i32,
+            title: "Watch frontend release pipeline".into(),
+            detail: Some("matched RELEASE_PIPE".into()),
+            output_path: Some("/tmp/112547.txt".into()),
+            reason: pb::BackgroundTaskCompletionReason::TaskProgress as i32,
+            tool_call_id: Some("shell-call".into()),
+            ..Default::default()
+        }],
+    )
 }
 
 fn stop_response(model_call_id: &str, text: &str) -> Vec<ModelEvent> {
