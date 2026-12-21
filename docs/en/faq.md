@@ -1,5 +1,9 @@
 # FAQ
 
+## Is this repository maintained?
+
+Yes. The original [leookun/cursor-byok](https://github.com/leookun/cursor-byok) repository is archived and receives no fixes or releases. This repository is the maintained fork: new releases, fixes, documentation and issue tracking live here. Builds 1.0.3 and older need one [manual upgrade](./install.md#upgrading-from-an-older-version) first.
+
 ## Can I use it alongside my Cursor account?
 
 Yes. Sign in to Cursor as usual; official quota and your own channels switch freely:
@@ -25,13 +29,13 @@ That is Cursor's routing: Auto goes through the official service. Select your mo
 
 Tab completion is served by Cursor's separate TAB service and bypasses model channels. See [TAB completion](./tab.md).
 
-## Why doesn't 1.0.3 offer updates?
+## Why can't I see requests and responses in a call?
 
-Builds up to 1.0.3 check the archived upstream repository, which will not publish again. Install 1.0.4 once manually; update checks then point at this repository. See [upgrading](./install.md#upgrading-from-an-older-version).
+By default only timing, status and usage are saved. Enable **Detailed mode** under **System settings → Call observability**, and newly recorded calls will include the complete request, response stream and Cursor tracing. See [Usage and call history](./usage.md).
 
 ## What happened to the public TAB service?
 
-An author-hosted public TAB service existed in earlier versions and went down with the archived upstream. 1.0.4 removed the option and saved configs fall back to **Direct**. You can still self-host one — see [TAB completion](./tab.md).
+An author-hosted public TAB service existed in earlier versions and went down with the archived upstream. 1.0.4 removed the option and saved configs fall back to **Direct**. You can still self-host one; see [TAB completion](./tab.md).
 
 ## Which model providers work?
 
@@ -39,12 +43,12 @@ Anything compatible with OpenAI Responses, OpenAI Chat Completions or Anthropic 
 
 ## Is it cheaper?
 
-It depends on your upstream's pricing. cursor-byok only forwards requests: no markup, no cut. The "estimated value" in the UI uses the pricing you filled in — it is not a bill.
+It depends on your upstream's pricing. cursor-byok only forwards requests: no markup, no cut. The "estimated value" in the UI uses the pricing you filled in; it is not a bill.
 
 ## How do I wipe local data?
 
-Quit Cursor and cursor-byok, delete `~/.cursor-byok-v3`, and remove the `Cursor BYOK Local CA` certificate from the system store. The next launch generates a new CA that needs authorization again.
+Quit Cursor and cursor-byok, delete `~/.cursor-byok-v3`, and remove the `Cursor BYOK Local CA` certificate from the system store. The next launch generates a new CA that needs authorization again. To clear only call records, use **System settings → Storage management**; see [Settings](./settings.md).
 
 ## How do I report a problem?
 
-Search [Issues](https://github.com/dengfuping/cursor-byok/issues) first. If nothing matches, open one with OS, both version numbers, the error text and reproduction steps. Never paste keys or `ca.key`.
+Search [Issues](https://github.com/dengfuping/cursor-byok/issues) first. If nothing matches, open one with the OS, cursor-byok version, Cursor version, the error text and reproduction steps. Never paste keys or `ca.key`.

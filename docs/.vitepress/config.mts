@@ -8,7 +8,9 @@ const zhText = {
   help: "疑难",
   overview: "概览与快速开始",
   install: "下载与安装",
+  usage: "数据概览与调用记录",
   models: "模型通道",
+  plugins: "插件配置",
   tab: "TAB 补全",
   settings: "系统设置",
   troubleshooting: "报错排查",
@@ -21,7 +23,9 @@ const enText = {
   help: "Help",
   overview: "Overview and quick start",
   install: "Install",
+  usage: "Usage and call history",
   models: "Model channels",
+  plugins: "Plugins",
   tab: "TAB completion",
   settings: "Settings",
   troubleshooting: "Troubleshooting",
@@ -34,13 +38,15 @@ function sidebar(text: typeof zhText, prefix: string) {
       text: text.start,
       items: [
         { text: text.overview, link: `${prefix}/` },
-        { text: text.install, link: `${prefix}/install` }
+        { text: text.install, link: `${prefix}/install` },
+        { text: text.usage, link: `${prefix}/usage` }
       ]
     },
     {
       text: text.config,
       items: [
         { text: text.models, link: `${prefix}/models` },
+        { text: text.plugins, link: `${prefix}/plugins` },
         { text: text.tab, link: `${prefix}/tab` },
         { text: text.settings, link: `${prefix}/settings` }
       ]

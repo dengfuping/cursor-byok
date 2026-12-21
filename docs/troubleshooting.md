@@ -1,16 +1,23 @@
 # 报错排查
 
-先按「症状」定位，再确认版本。下面几条是已修复的真实故障，老版本上遇到请先升级。
+先按症状定位，再确认版本。下表是已修复的真实故障，老版本遇到请先升级；**main** 表示修复已合并到 main 分支，还没进入正式版本。
 
-## 已知问题与修复版本
+## 已修复问题速查
 
 | 症状 | 原因与修复版本 |
 | --- | --- |
 | 会话几秒内断开，Cursor 一直「reconnecting」，日志出现 `BidiAppend data_binary is not part of the captured protocol`、`400 Bad Request` | Cursor 3.29.x 的 `BidiAppend` 新增了 `data_binary` 字段 → **1.0.2**（[PR #1](https://github.com/dengfuping/cursor-byok/pull/1)） |
 | 带图片的对话发不出去，报 `failed to prepare Cursor Run` / `[invalid_argument] Cursor message is missing image` | 图片 part 变成了对象形状，解码只认字符串 → **1.0.3**（[PR #2](https://github.com/dengfuping/cursor-byok/pull/2)） |
 | 某个对话每一轮都失败，报 `ConversationStateStructure.file_states: delimited length exceeded` | 检查点里的 `file_states` 长度字段与实际内容不一致 → **1.0.4**（[PR #3](https://github.com/dengfuping/cursor-byok/pull/3)，[issue #4](https://github.com/dengfuping/cursor-byok/issues/4)） |
+| MCP 服务的工具描述没有输入 schema（例如 CodeGraph），模型直接调用 `CallMcpTool` 时缺少 schema | 没有把 MCP 服务说明写入上下文，也没有先调用 `GetMcpTools` 取 schema → **1.0.6**（[PR #19](https://github.com/dengfuping/cursor-byok/pull/19)） |
+| 模型把 MCP 服务器的显示名当成 server 传入，`CallMcpTool` / `GetMcpTools` 找不到服务器 | 参数里的 server 只认标识符，没有把显示名解析回标识符 → **main**（[PR #25](https://github.com/dengfuping/cursor-byok/pull/25)） |
+| 长对话压缩后丢失当前任务，上下文里出现工具调用标记 | 空摘要或工具调用标记被当成摘要写回下一轮 → **1.0.7**（[PR #21](https://github.com/dengfuping/cursor-byok/pull/21)） |
+| 新对话的 Context 档位不是 1M，长对话提前被截断 | Context 默认值没有回落到 1M → **1.0.7**（[PR #22](https://github.com/dengfuping/cursor-byok/pull/22)） |
+| 用量明细把规则、Skills、子代理和 MCP 的上下文算进「对话」 | 编译出的请求上下文消息走了对话分类 → **main**（[PR #24](https://github.com/dengfuping/cursor-byok/pull/24)） |
+| 刚发出请求就点停止，仍然继续生成或报 `client event channel closed` | Run 还没创建时收到的 CancelAction 被丢弃 → **main**（[PR #23](https://github.com/dengfuping/cursor-byok/pull/23)） |
+| 后台 Shell 触发通知时 Cursor 提示 `invalid_argument`，日志出现 `background task notification contains no finished task` | 只保留了 TASK_FINISHED，丢弃了 TASK_PROGRESS 等通知 → **main**（[PR #27](https://github.com/dengfuping/cursor-byok/pull/27)） |
 
-升级方式见[下载与安装](./install.md#从旧版本升级)。注意 1.0.3 及更早版本不会自动收到 1.0.4。
+升级方式见[下载与安装](./install.md#从旧版本升级)。1.0.3 及更早版本需要手动安装一次最新版本。
 
 ## 模型测试失败
 
@@ -28,14 +35,14 @@
 
 1. 是否**完全退出**并重启了 Cursor，而不是只关窗口
 2. 是否**新开**了对话（旧对话不会加载新配置）
-3. 模型选择器里是否手动选了你的模型——**Auto 不会走自定义模型**
-4. **Cursor 配置** 页是否显示 **已接管**
+3. 模型选择器里是否手动选了你的模型（**Auto 不会走自定义模型**）
+4. **Cursor** 页面是否显示 **已接管**
 
 ## 证书相关
 
 | 现象 | 处理 |
 | --- | --- |
-| 提示「请先初始化 CA」 | 按[安装本地 CA](./install.md#安装本地-ca)执行授权命令 |
+| 提示「需要先初始化本地 CA」 | 按[安装本地 CA](./install.md#安装本地-ca)执行授权命令 |
 | 系统里出现证书告警 | CA 未安装到系统信任库，重新执行安装命令 |
 | 安装过仍提示未信任 | 检查证书是否在正确的钥匙串/证书库；删除旧证书后重启应用重新生成 |
 

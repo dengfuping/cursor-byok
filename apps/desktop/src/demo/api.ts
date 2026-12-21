@@ -1,14 +1,18 @@
 import type {
   CallDetail,
+  CommitSettingsView,
   CursorHarnessStatus,
   ExternalApiSettings,
   LlmCall,
   Model,
   Overview,
   OverviewTokenUsageBucket,
+  PluginDescriptor,
+  PluginRuntimeStatus,
   ProxySettings,
   StatisticsStorage,
   TabSettings,
+  TokenPricingSettings,
 } from "../shared/api";
 
 const API_ROOT = "/__byok-api__/api";
@@ -97,6 +101,28 @@ let proxySettings: ProxySettings = {
 };
 let tabSettings: TabSettings = { mode: "direct", address: "" };
 let storage: StatisticsStorage = { call_count: calls.length, trace_count: calls.length };
+let pricingSettings: TokenPricingSettings = {
+  input_per_million: 5,
+  output_per_million: 25,
+  cache_read_per_million: 0.5,
+  cache_write_per_million: 6.25,
+};
+let commitSettings: CommitSettingsView = {
+  model_id: models[0].model_hash,
+  prompt: "",
+  prompt_locale: "en-US",
+  default_prompt: "Write a concise commit message for the staged changes.",
+};
+const plugins: PluginDescriptor[] = [];
+let pluginRuntime: PluginRuntimeStatus = {
+  state: "ready",
+  version: "demo",
+  target: "demo",
+  phase: null,
+  downloaded_bytes: 0,
+  total_bytes: null,
+  error: null,
+};
 
 export function installDemoApi() {
   const nativeFetch = window.fetch.bind(window);
@@ -171,6 +197,23 @@ export function installDemoApi() {
       tabSettings = body as TabSettings;
       return json(tabSettings);
     }
+    if (path === "/settings/pricing" && method === "GET") return json(pricingSettings);
+    if (path === "/settings/pricing") {
+      pricingSettings = body as TokenPricingSettings;
+      return json(pricingSettings);
+    }
+    if (path === "/settings/commit" && method === "GET") {
+      const accept = new Headers(init?.headers).get("accept-language");
+      return json(accept === "zh-CN"
+        ? { ...commitSettings, default_prompt: "为暂存的更改写一条简洁的提交信息。" }
+        : commitSettings);
+    }
+    if (path === "/settings/commit") {
+      commitSettings = { ...commitSettings, ...(body as Partial<CommitSettingsView>) };
+      return json(commitSettings);
+    }
+    if (path === "/plugins/runtime" && method === "GET") return json(pluginRuntime);
+    if (path === "/plugins") return json(plugins);
     if (path === "/settings/desktop" && method === "GET") return json({ silent_start: false, show_dock_icon: true });
     if (path === "/settings/desktop") return json(body);
     if (path === "/desktop/open-external-url") {

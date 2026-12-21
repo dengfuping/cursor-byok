@@ -1,5 +1,9 @@
 # 常见问题
 
+## 这个仓库还在维护吗
+
+是。原仓库 [leookun/cursor-byok](https://github.com/leookun/cursor-byok) 已归档，不再接收修复或发版。本仓库是它的维护版：新版本、修复、文档和问题反馈都在这里。1.0.3 及更早版本需要先[手动升级一次](./install.md#从旧版本升级)。
+
 ## 能和 Cursor 官方账号同时用吗
 
 可以。直接在 Cursor 里登录你自己的账号，官方额度和自定义模型可以随时切换：
@@ -25,9 +29,9 @@
 
 Tab 补全由 Cursor 的独立 TAB 服务提供，不经过模型通道。见 [TAB 补全](./tab.md)。
 
-## 1.0.3 为什么收不到更新
+## 为什么调用详情里看不到请求和响应
 
-1.0.3 及更早版本的更新检查指向已归档的上游仓库，那里不会再有新版本。手动安装一次 1.0.4 后，更新检查才会指向本仓库。详见[从旧版本升级](./install.md#从旧版本升级)。
+默认只保存时间、状态和用量。到 **系统设置 → 调用观测** 打开 **详细模式** 后，新产生的调用才会保存完整请求、响应流和 Cursor 追踪。见[数据概览与调用记录](./usage.md)。
 
 ## 公共 TAB 服务怎么没了
 
@@ -43,8 +47,8 @@ Tab 补全由 Cursor 的独立 TAB 服务提供，不经过模型通道。见 [T
 
 ## 怎么清空本地数据
 
-退出 Cursor 和 cursor-byok，删除 `~/.cursor-byok-v3`，并删除系统里安装的 `Cursor BYOK Local CA` 证书。下次启动会重新生成 CA，需要重新授权。
+退出 Cursor 和 cursor-byok，删除 `~/.cursor-byok-v3`，并删除系统里安装的 `Cursor BYOK Local CA` 证书。下次启动会重新生成 CA，需要重新授权。只想清理调用记录时，可以在 **系统设置 → 存储管理** 里清理，见[系统设置](./settings.md)。
 
 ## 遇到问题怎么反馈
 
-到 [Issues](https://github.com/dengfuping/cursor-byok/issues) 搜索是否已有相同问题；没有就新开一个，附上操作系统、两个版本号、报错文本和复现步骤。请勿粘贴密钥或 `ca.key`。
+到 [Issues](https://github.com/dengfuping/cursor-byok/issues) 搜索是否已有相同问题；没有就新开一个，附上操作系统、cursor-byok 版本、Cursor 版本、报错文本和复现步骤。请勿粘贴密钥或 `ca.key`。

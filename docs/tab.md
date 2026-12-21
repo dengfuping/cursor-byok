@@ -38,6 +38,6 @@ sqlite3 "$env:APPDATA\Cursor\User\globalStorage\state.vscdb" \
 这个 token 属于你自己的 Cursor 账号，服务只应部署在你能控制的环境里。不要把它做成公开服务共享给他人，也不要提交带 token 的配置文件。
 :::
 
-## 为什么默认不是「公共服务」
+## 公共 TAB 服务已移除
 
 早期版本提供过一个作者部署的公共 TAB 服务（`tab.leokun.cn`），随上游归档已停止服务，因此 1.0.4 起移除了该选项。曾保存过公共服务的配置会自动回落到 **直连**。
