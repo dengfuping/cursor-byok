@@ -13,9 +13,11 @@ cursor-byok 是一个运行在本机的 Cursor 模型网关，帮助你在 Curso
 
 </div>
 
-![将 cursor-byok 连接到多种模型 API](./images/en-brand-1.png)
+**维护版 fork。** 原仓库 [leookun/cursor-byok](https://github.com/leookun/cursor-byok) 已归档，不再提供修复或新版本。本仓库继续维护 cursor-byok：请从这里下载、阅读文档、反馈问题和获取更新。1.0.3 及更早版本需要[手动升级一次](https://dengfuping.github.io/cursor-byok/install#从旧版本升级)；从 1.0.4 起，应用内更新指向本仓库。
 
-![cursor-byok 控制面板](./images/en-home-1.png)
+![将 cursor-byok 连接到多种模型 API](./images/zh-brand-1.png)
+
+![cursor-byok 控制面板](./images/zh-home-1.png)
 
 ## 项目简介
 
@@ -26,40 +28,39 @@ cursor-byok 是一个开源的本地模型网关。它在你的设备上运行�
 > [!IMPORTANT]
 > cursor-byok 免费且开源，但你连接的模型服务商可能会按用量收费。本项目是独立项目，与 Cursor 或其开发者没有关联，也未获得其认可。
 
-> [!NOTE]
-> 本仓库是 [leookun/cursor-byok](https://github.com/leookun/cursor-byok) 的 fork。原仓库已归档，不再提供修复和新版本，后续的版本更新、bugfix 和发布都在本仓库进行。
-
 ## 主要功能
 
-- **自定义模型通道**：配置自己的 API 地址、凭据和模型 ID。
-- **多种 API 协议**：支持 OpenAI Responses API、OpenAI Chat Completions API 和 Anthropic Messages API 兼容服务。
-- **模型管理**：添加、复制、编辑、排序模型配置，并批量测试连接。
-- **连接性能测试**：查看首字延迟、生成速度、总耗时和原始服务商响应。
+- **自定义模型通道**：配置 API 地址、凭据、模型 ID 和生成参数。
+- **多种 API 协议**：支持 OpenAI Responses、OpenAI Chat Completions 和 Anthropic Messages，也可以原样使用完整请求 URL。
+- **模型管理**：添加、复制、编辑和排序模型，按供应商或类型分组，一键测试连通性，导入旧版配置。
+- **连接测试**：查看首字延迟、生成速度、总耗时、输出 Token 和原始服务商响应。
+- **调用概览**：查看调用成功与异常数、缓存命中率、Token 用量明细、估算价值和用量日历。
+- **调用详细**：查看每次 LLM 或 Cursor 官方调用；开启详细模式后可检查请求、响应流和 Cursor 追踪。
 - **Agent 工作流**：继续使用工具调用、Skills、MCP 和多轮对话。
-- **会话指标**：查看 Token 用量、缓存命中率、对话轮次和估算价值。
 - **TAB 补全服务**：在官方直连和自定义服务之间选择连接方式。
+- **插件与外部 API**：管理内置的 Codex、Grok、Google 账号插件；开启外部 API 后，本机应用可以使用密钥调用已配置的模型。
 - **跨平台运行**：支持 macOS、Windows 和 Linux。
 
 ## 快速开始
 
 1. 从 [GitHub Releases](https://github.com/dengfuping/cursor-byok/releases/latest) 下载适合你操作系统的最新版本。
-2. 启动 cursor-byok，打开 **Cursor 配置**，按提示初始化本地 CA（证书颁发机构）。
-3. 在模型设置中添加模型，填写服务地址、API Key 和模型名称，然后保存并运行 **测试**。
-4. 确认测试通过后，保持 cursor-byok 运行。
-5. **首次升级 Cursor 或首次配置模型后，完全退出并重新启动 Cursor，然后新开一个对话**。在模型列表中选择已配置的模型，开始使用 Agent。
+2. 启动 cursor-byok，打开侧边栏的 **Cursor**。CA 未就绪时点 **初始化 CA**，在弹出的 **安装本地 CA** 窗口点 **打开终端**，把自动复制的授权命令粘贴到终端执行；完成后回到应用点 **我已初始化，刷新**。
+3. 在 **Cursor** 页面点 **添加模型**，填写服务器地址、API Key 和模型名称，然后点 **保存并测试**。
+4. 测试通过后，打开 **开启接管 Cursor** 开关；侧边栏显示 **已接管** 后，保持 cursor-byok 运行。
+5. 完全退出 Cursor（不是只关窗口），重新打开并新开一个对话，在模型列表中手动选择已配置的模型。
 
 > [!TIP]
 > 首次升级 Cursor 或首次完成配置后，必须完全退出并重新启动 Cursor，再新开一个对话。配置前已经打开的对话不会加载新连接；使用自定义模型时，请在模型列表中手动选择该模型，不要选择 **Auto**。
 
 ## 使用文档
 
-安装、模型通道、TAB、系统设置和报错排查都写在 **https://dengfuping.github.io/cursor-byok/**（English: [dengfuping.github.io/cursor-byok/en](https://dengfuping.github.io/cursor-byok/en/)），源码在 [`docs/`](./docs)，与客户端一起发版。
+安装、模型通道、用量与调用记录、TAB、系统设置和报错排查都写在 **https://dengfuping.github.io/cursor-byok/**（English: [dengfuping.github.io/cursor-byok/en](https://dengfuping.github.io/cursor-byok/en/)），源码在 [`docs/`](./docs)，与客户端一起发版。
 
 ## 模型配置
 
 每个模型配置都是独立的上游通道，可以单独设置服务商、协议、凭据和生成参数。
 
-![模型设置页面](./images/en-model-1.png)
+![模型设置页面](./images/zh-model-1.png)
 
 ### 类型与协议选择
 
@@ -81,9 +82,15 @@ GPT 系列建议使用 **Responses API**。如果使用 Chat Completions，可�
 - **显示名称**：Cursor 模型列表中显示的名称，不会改变发送给上游的模型标识。
 - **备注**：显示在 Cursor 的模型说明中。
 
-还可以根据模型能力设置上下文窗口 Token、最大输出 Token、推理或思考强度、自定义 Headers，以及 OpenAI 或 Anthropic 的额外参数。自定义 Headers 和额外参数必须是 JSON 对象，只应填写服务商明确支持的字段。
+还可以根据模型能力设置上下文窗口 Token、最大输出 Token、推理强度（OpenAI）、思考强度与思考预算 Token（Anthropic）、自定义 Headers，以及 OpenAI 或 Anthropic 的额外参数。上下文窗口留空时默认 1M。自定义 Headers 和额外参数必须是 JSON 对象，只应填写服务商明确支持的字段。
 
-保存配置后运行 **测试**，确认地址、协议、API Key、模型标识和流式响应都正常，再在 Cursor 中使用该模型。
+保存后点 **测试** 或 **保存并测试**，确认地址、协议、API Key、模型标识和流式响应都正常。顶部 **一键测试** 会批量测试所有模型与插件模型，**取消全部测试** 可中断。**按供应商** 分组后，组里的 **分组设置** 可以统一修改分组名称、服务器地址和 API Key。字段和分组说明见[模型通道](https://dengfuping.github.io/cursor-byok/models)。
+
+## 用量与调用记录
+
+**数据概览** 汇总本机的 LLM 调用，显示缓存命中率、调用成功与异常数、Token 用量明细、估算价值、用量趋势和年度 Token 日历。顶部可以切换时间范围，或在 **自定义** 中按时间和模型筛选。
+
+**调用详细** 列出每一次 LLM 或 Cursor 官方调用及耗时、Token 数和错误信息。点 **查看详情** 可以看调用信息、请求、响应流和 Cursor 追踪。请求与响应内容需要先在 **系统设置 → 调用观测** 打开 **详细模式**；默认只保存时间、状态和用量。详见[数据概览与调用记录](https://dengfuping.github.io/cursor-byok/usage)。
 
 ## TAB 补全服务
 
@@ -96,7 +103,7 @@ Cursor 的 Tab 补全由独立的 TAB 服务处理，不经过模型通道。你
 
 ## 与官方账号并存
 
-新版设计支持 cursor-byok 与 Cursor 官方服务并存：
+cursor-byok 可以与 Cursor 官方服务并存：
 
 - 直接在 Cursor 中登录自己的账号。如果之前使用旧版生成的 fake 账户，请先退出该账户，再登录自己的账号。
 - 账号拥有官方额度时，官方模型和本地模型可以随时切换混用。
@@ -124,34 +131,36 @@ API Key、模型配置和应用设置保存在本机。模型请求仍会发送�
 ```text
 cursor-byok/
 ├── apps/
-│   ├── desktop/
-│   │   ├── src/
-│   │   │   ├── features/ # 首页、模型、调用记录与设置
-│   │   │   ├── shell/    # 窗口框架与页面布局
-│   │   │   ├── shared/   # UI、虚拟列表、状态、API 与平台能力
-│   │   │   ├── i18n/     # 本地化运行时与语言目录
-│   │   │   └── styles/   # 全局主题与排版令牌
-│   │   └── src-tauri/    # Tauri 桌面生命周期
+│   └── desktop/
+│       ├── src/
+│       │   ├── features/ # 数据概览、调用详细、模型、插件与设置页面
+│       │   ├── shell/    # 窗口框架与页面布局
+│       │   ├── shared/   # UI、虚拟列表、状态、API 与平台能力
+│       │   ├── i18n/     # 本地化运行时与语言目录
+│       │   └── styles/   # 全局主题与排版令牌
+│       └── src-tauri/    # Tauri 桌面生命周期
 ├── server/
 │   ├── src/
-│   │   ├── cursor/    # Cursor 协议适配
-│   │   ├── run/       # 通用 Agent Runtime 与内部 Port
-│   │   ├── provider/  # 模型供应商适配
-│   │   ├── model/     # 聚合领域模型
-│   │   ├── store/     # SQLite Repository
+│   │   ├── api/       # Cursor Connect 路由与本地管理 API
 │   │   ├── control/   # 管理面 API
-│   │   ├── harness/   # Cursor 本地集成
-│   │   └── search/    # Web 与 Semble 搜索接入
-│   ├── prompt/
-│   └── migrations/
+│   │   ├── cursor/    # Cursor 协议适配
+│   │   ├── local_app/ # 本地 CA、账号与代理集成
+│   │   ├── model/     # 聚合领域模型
+│   │   ├── plugin/    # 插件运行时与内置插件
+│   │   ├── provider/  # 模型供应商适配
+│   │   ├── run/       # 通用 Agent Runtime 与内部 Port
+│   │   ├── search/    # Web 与 Semble 搜索接入
+│   │   └── store/     # SQLite Repository
+│   ├── migrations/    # SQLite 表结构
+│   ├── plugins/       # 内置 Codex、Grok、Google 账号插件
+│   ├── prompt/        # Cursor 提示词资源
+│   └── tests/         # 跨模块行为测试
 ├── crates/
 │   └── semble-core/   # 本地代码索引与搜索核心库
 ├── protocols/
 │   └── cursor/        # Cursor 协议定义的唯一来源
-├── support/                     # 仓库辅助设施
-│   ├── cursor-protocol-extractor/ # Cursor 协议提取与 Go 代码生成工具
-│   ├── cursor-capture/            # Cursor 协议抓取和调试工具
-│   └── benchmarks/                # 代码搜索和索引基准测试
+├── support/           # 协议提取、抓取与基准测试辅助工具
+├── docs/              # 中英文使用文档（VitePress）
 ├── images/            # README 展示图片
 ├── Cargo.toml         # Rust 工作区配置
 └── Makefile           # 常用开发、检查和构建命令
@@ -170,6 +179,7 @@ cursor-byok/
 
 ```bash
 npm --prefix apps/desktop install
+npm --prefix docs install
 ```
 
 ### 启动开发环境
@@ -184,6 +194,12 @@ make dev-web
 
 ```bash
 make dev-desktop
+```
+
+预览文档：
+
+```bash
+npm --prefix docs run dev
 ```
 
 ### 检查与构建

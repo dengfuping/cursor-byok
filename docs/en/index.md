@@ -6,6 +6,10 @@ cursor-byok is a local model gateway for Cursor. It runs a service on your machi
 - Supports OpenAI Responses, OpenAI Chat Completions and Anthropic Messages
 - Coexists with your Cursor account: official quota and your own channels switch freely
 
+::: tip Maintained fork
+This repository is the maintained fork of [leookun/cursor-byok](https://github.com/leookun/cursor-byok). Upstream is archived and receives no fixes or releases; downloads, documentation and issue tracking live here.
+:::
+
 ::: warning Independent project
 This project is not affiliated with Cursor or its developers. The model APIs you connect may charge for usage.
 :::
@@ -13,9 +17,9 @@ This project is not affiliated with Cursor or its developers. The model APIs you
 ## Five-minute setup
 
 1. **Install** the build for your platform from [GitHub Releases](https://github.com/dengfuping/cursor-byok/releases/latest).
-2. **Install the local CA** when the app asks you to initialize one, then run the authorization command in a terminal. See [Install](./install.md).
-3. **Add a model** under **Cursor → Add model**: server address, API key, model name. Save, then click **Test**.
-4. **Enable takeover** once the test passes.
+2. **Initialize the local CA**: open **Cursor** in the sidebar, click **Initialize CA**, then run the authorization command in a terminal. When it succeeds, click **I have initialized, refresh**. See [Install](./install.md).
+3. **Add a model** on the **Cursor** page: click **Add model**, enter the server address, API key and model name, then click **Save and test**.
+4. **Enable takeover** once the test passes: turn on **Enable Cursor takeover**.
 5. **Restart Cursor** completely (quit the process, not just the window), open a new conversation and pick your model.
 
 ::: tip Do not pick Auto
@@ -28,11 +32,13 @@ Auto only routes to Cursor's official models. Without official quota you must se
 | --- | --- |
 | Setup fails, CA won't authorize, model missing in Cursor | [Install](./install.md) |
 | Which protocol to pick, what each field means | [Model channels](./models.md) |
+| How do I see usage, calls and detailed requests? | [Usage and call history](./usage.md) |
+| How do I configure plugins and authorize accounts? | [Plugins](./plugins.md) |
 | TAB completion ignores my models, or you want to self-host | [TAB completion](./tab.md) |
 | Ports, proxy, external API, pricing, startup | [Settings](./settings.md) |
 | An error message you cannot read | [Troubleshooting](./troubleshooting.md) |
 | Mixing with official quota, where data lives | [FAQ](./faq.md) |
 
-## Version note
+## Version and upgrades
 
-This guide describes **1.0.4 and later**. If you still run 1.0.3 or older, read [upgrading from an older version](./install.md#upgrading-from-an-older-version) first: those builds check the archived upstream for updates.
+This guide follows the repository's `main` branch and describes the current implementation. Installers and release notes are on [GitHub Releases](https://github.com/dengfuping/cursor-byok/releases). Builds 1.0.3 and older still check the archived upstream for updates; [upgrade once manually](./install.md#upgrading-from-an-older-version). From 1.0.4 onward, updates come from this repository.

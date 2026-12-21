@@ -3,7 +3,7 @@
 
 ```text
 server/
-├── src/                                        # ≈36,000 行；服务端全部业务代码
+├── src/                                        # ≈49,500 行；服务端全部业务代码（含空行与注释）
 │   ├── app.rs                                  # ≈180 行；依赖组装和服务启动
 │   ├── config.rs                               # ≈180 行；进程配置
 │   ├── error.rs                                # ≈150 行；统一错误
@@ -294,6 +294,8 @@ server/
                                 └──────────────────┘
 ```
 
+上图是 `agent.v1` 的既有主链路；`aiserver.v1.InferenceService` 的 RunInference 链路见后文「RunInference 链路」。
+
 ## 上行主链路
 
 ```text
@@ -352,6 +354,35 @@ conversation/output.rs
            ▼
        CheckpointWorker
 ```
+
+## RunInference 链路
+
+Cursor 的新 Agent Loop 走 `aiserver.v1.InferenceService`，不走 `agent.v1.AgentRunRequest`：
+
+```text
+RunInferenceClientMessage（BidiAppend）
+├── run_request              → run_ready（模型解析和上下文参数）
+├── invoke_model             → cursor/inference.rs 调 Provider
+├── cancel_invocation        → 取消 invocation 并回 Canceled
+├── resolve_subagent_models  → subagent_models_resolved
+└── finish_run               → 取消或 detach
+
+invoke_model
+    │
+    ▼
+cursor/inference.rs
+├── inference/request.rs   InferenceStreamRequest → ModelRequest
+├── provider               text / thinking / tool call / usage 流
+└── inference/response.rs  ModelEvent → InferenceStreamResponse + response_info
+    │
+    ▼
+transport/inference.rs  InferenceHub（按 request_id 路由，先排队再订阅）
+    │
+    ▼
+api/cursor/inference_sse.rs  RunInferenceSSE
+```
+
+`RunInferenceSSE` 和 `BidiAppend` 使用同一个 `request_id`。同一 request 的多个 invocation 各有取消 token；`services/analytics.rs` 的 Statsig bootstrap 会移除 `run_inference*` 开关，让当前 Cursor 客户端继续走 `agent.v1` 链路，RunInference 适配作为另一条协议链路保留。
 
 ## Message 编译
 
@@ -453,6 +484,14 @@ CommandResult
 
 不会创建新 Run。
 
+## 后台任务通知
+
+`compile/insert_messages.rs` 把 `BackgroundTaskCompletionAction` 投影成 `<system_notification>` context 和一条 simulated user message（`simulated_msg_reason = BACKGROUND_TASK_COMPLETION`）。
+
+- `TASK_FINISHED` 按 kind +（`subagent_id` 或 `task_id`）+ `tool_call_id` 识别，重复通知会去重。
+- `TASK_PROGRESS`、worker_message、worker_needs_attention、project_session_message、worker_reparented 等非终态通知按 kind + task_id + tool_call_id + reason 识别，可以和同批的完成通知共存。
+- 同批通知合并为一条 context：只有 shell 时用 `SHELL_FOLLOW_UP`，只有 subagent 时用 `FOLLOW_UP`，两者都有时拼接。
+
 ## BreakMessages
 
 ```text
@@ -519,6 +558,8 @@ ToolCall
 └── tools/codec/response.rs
         └── Exec 响应
 ```
+
+MCP 相关补充：`compile/context.rs` 会把 server instructions 和 meta tools 写入上下文；工具描述没有内联 `input_schema` 时，模型先调用 `GetMcpTools`。`ExecContext.prepare_call` 会把 `CallMcpTool` / `GetMcpTools` 参数里的 server 显示名解析成标识符。
 
 ## Checkpoint 链路
 
@@ -612,6 +653,19 @@ Cancel current_run
 关闭 OutputHub
 删除 request_id 路由
 ```
+
+Cancel 可能先于 `RunHandle` 到达：
+
+```text
+CancelAction
+    │
+    ▼
+ConversationRuntime.generation.cancelled
+    ├── 等待前一个 Run / 编译 / 取 Checkpoint：直接 TransportHandle RunFinished(Cancelled)
+    └── Run 已创建：RunHandle.cancel() → ToolRuntime.abort → 既有 Cancel 链路
+```
+
+客户端事件通道关闭记为 Cancelled，而不是 Failed。RunInference 的 `cancel_invocation` 使用 `transport/inference.rs` 的 invocation token，见「RunInference 链路」。
 
 ## 模块依赖
 
