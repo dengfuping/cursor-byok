@@ -2492,6 +2492,18 @@
         }
       ]
     },
+    "62958138c12a8a3c": {
+      "source": "只看失败",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/calls/CallsPage.tsx",
+          "line": 37,
+          "column": 50
+        }
+      ]
+    },
     "6320b4a8722a851f": {
       "source": "状态",
       "kind": "text",
@@ -2607,8 +2619,8 @@
       "refs": [
         {
           "file": "features/calls/CallsPage.tsx",
-          "line": 33,
-          "column": 36
+          "line": 39,
+          "column": 31
         }
       ]
     },
@@ -2838,12 +2850,12 @@
       "refs": [
         {
           "file": "shared/store/appStore.ts",
-          "line": 218,
+          "line": 220,
           "column": 23
         },
         {
           "file": "shared/store/appStore.ts",
-          "line": 225,
+          "line": 227,
           "column": 25
         }
       ]

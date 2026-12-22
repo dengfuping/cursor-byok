@@ -1,13 +1,15 @@
 import { useEffect } from "react";
 import { CallTable } from "./CallTable";
 import { PageContent } from "../../shell/layout/PageContent";
+import { PageActions } from "../../shell/PageActions";
 import { appStore, useAppStore } from "../../shared/store/appStore";
+import { Checkbox } from "../../shared/ui/Checkbox";
 import styles from "./CallsPage.module.scss";
 
 const CALL_REFRESH_INTERVAL_MS = 2_000;
 
 export function CallsPage() {
-  const { calls } = useAppStore();
+  const { calls, callsFailedOnly } = useAppStore();
 
   useEffect(() => {
     let disposed = false;
@@ -30,5 +32,10 @@ export function CallsPage() {
   }, []);
 
   const content = <div className={styles.page}><CallTable calls={calls} onDetails={(call) => void appStore.openCallDetails(call.call_id)} /></div>;
-  return <PageContent fixed title={t("调用")} contentClassName={styles.pageContent} sections={[{ key: "calls", estimatedHeight: 720, content }]} />;
+  return <>
+    <PageActions>
+      <Checkbox checked={callsFailedOnly} label={t("只看失败")} onChange={(checked) => void appStore.setCallsFailedOnly(checked)} />
+    </PageActions>
+    <PageContent fixed title={t("调用")} contentClassName={styles.pageContent} sections={[{ key: "calls", estimatedHeight: 720, content }]} />
+  </>;
 }

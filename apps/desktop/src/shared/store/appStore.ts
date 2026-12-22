@@ -12,6 +12,7 @@ export const DEFAULT_TOKEN_PRICING: TokenPricingSettings = {
 export type AppSnapshot = {
   models: Model[];
   calls: LlmCall[];
+  callsFailedOnly: boolean;
   overview: Overview;
   detailed: boolean;
   ports: PortSettings;
@@ -33,6 +34,7 @@ const savedTheme = (): ThemeId => {
 let snapshot: AppSnapshot = {
   models: [],
   calls: [],
+  callsFailedOnly: false,
   overview: {
     metrics: {
       llm_calls: 0,
@@ -88,7 +90,7 @@ export const appStore = {
     try {
       const [models, calls, overview, settings, ports, pricing, cursorHarness, pluginRuntime, plugins] = await Promise.all([
         api.models(),
-        api.calls(),
+        api.calls(snapshot.callsFailedOnly),
         api.overview(),
         api.observability(),
         api.ports(),
@@ -244,10 +246,14 @@ export const appStore = {
 
   async refreshCalls() {
     try {
-      update({ calls: await api.calls() });
+      update({ calls: await api.calls(snapshot.callsFailedOnly) });
     } catch (cause) {
       update({ error: cause instanceof Error ? cause.message : String(cause) });
     }
+  },
+  async setCallsFailedOnly(failedOnly: boolean) {
+    update({ callsFailedOnly: failedOnly });
+    await appStore.refreshCalls();
   },
 
   async openCallDetails(callId: string) {
