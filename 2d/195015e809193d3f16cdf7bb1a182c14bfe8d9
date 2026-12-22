@@ -1,0 +1,16 @@
+server/src/cursor/conversation/output.rs
+  h_f99a5e82bb4645 1057-1060
+server/tests/error_lifecycle.rs
+  h_f99a5e82bb4645 267-273
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.1",
+  "base_commit_sha": "2d195015e809193d3f16cdf7bb1a182c14bfe8d9",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}
