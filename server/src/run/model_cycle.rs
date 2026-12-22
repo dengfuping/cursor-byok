@@ -10,7 +10,7 @@ use crate::{
     provider::{FinishReason, ModelEvent, ProviderStream},
 };
 
-use super::{RunEvent, RunFailure};
+use super::{model_retry::RetryClass, RunEvent, RunFailure};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelCycleResult {
@@ -29,7 +29,7 @@ pub struct ModelCycleFailure {
     pub partial_text: String,
     pub partial_reasoning: String,
     pub usage: Option<Usage>,
-    pub retryable: bool,
+    pub retry: RetryClass,
 }
 
 struct OpenTool {
@@ -375,33 +375,13 @@ fn failure(
     partial_reasoning: String,
     usage: Option<Usage>,
 ) -> Box<ModelCycleFailure> {
-    let retryable = match &failure {
-        RunFailure::Protocol(_) => true,
-        RunFailure::Provider(message) if is_rejected_request(message) => false,
-        RunFailure::Provider(_) => true,
-        RunFailure::Store(_) | RunFailure::Client(_) => false,
-    };
+    let retry = super::model_retry::classify(&failure);
     Box::new(ModelCycleFailure {
         failure,
         partial_text,
         partial_reasoning,
         usage,
-        retryable,
-    })
-}
-
-/// A rejected request (wrong key, unknown model, malformed or oversized body)
-/// fails identically every time, so retrying it only delays the error the user
-/// needs to see. Provider failures are formatted as `<label> <status>: <body>`,
-/// so only the head before the body is inspected. 408 and 425 are timing
-/// failures and stay retryable.
-fn is_rejected_request(message: &str) -> bool {
-    let head = message.split_once(": ").map_or(message, |(head, _)| head);
-    head.split_whitespace().any(|token| {
-        token.len() == 3
-            && token.starts_with('4')
-            && token.bytes().all(|byte| byte.is_ascii_digit())
-            && !matches!(token, "408" | "425" | "429")
+        retry,
     })
 }
 
@@ -416,7 +396,7 @@ fn terminal_failure(
         partial_text,
         partial_reasoning,
         usage,
-        retryable: false,
+        retry: RetryClass::Terminal,
     })
 }
 
@@ -511,14 +491,14 @@ mod tests {
             String::new(),
             None,
         );
-        assert!(result.retryable);
+        assert_eq!(result.retry, RetryClass::WaitForRecovery);
         let timeout = failure(
             RunFailure::Provider("Anthropic 408 Request Timeout".into()),
             String::new(),
             String::new(),
             None,
         );
-        assert!(timeout.retryable);
+        assert_eq!(timeout.retry, RetryClass::WaitForRecovery);
     }
 
     #[test]
@@ -536,14 +516,14 @@ mod tests {
             String::new(),
             None,
         );
-        assert!(!too_long.retryable);
+        assert_eq!(too_long.retry, RetryClass::Terminal);
         let unauthorized = failure(
             RunFailure::Provider("OpenAI Chat 401 Unauthorized: invalid api key".into()),
             String::new(),
             String::new(),
             None,
         );
-        assert!(!unauthorized.retryable);
+        assert_eq!(unauthorized.retry, RetryClass::Terminal);
         // A status-looking number inside the body is not a status code.
         let body_number = failure(
             RunFailure::Provider("Anthropic 502 Bad Gateway: upstream returned 400".into()),
@@ -551,6 +531,6 @@ mod tests {
             String::new(),
             None,
         );
-        assert!(body_number.retryable);
+        assert_eq!(body_number.retry, RetryClass::WaitForRecovery);
     }
 }

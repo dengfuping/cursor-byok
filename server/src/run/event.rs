@@ -6,10 +6,42 @@ use tokio::sync::oneshot;
 
 use crate::model::{CheckpointId, ToolCall, ToolRoundId, Usage};
 
+/// A provider-side model call failure. HTTP failures keep the status and
+/// `Retry-After` the provider returned so retry policy does not have to
+/// re-parse the rendered message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderFailure {
+    pub message: String,
+    pub status: Option<u16>,
+    pub retry_after_seconds: Option<u64>,
+}
+
+impl ProviderFailure {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            status: None,
+            retry_after_seconds: None,
+        }
+    }
+}
+
+impl From<&str> for ProviderFailure {
+    fn from(message: &str) -> Self {
+        Self::new(message)
+    }
+}
+
+impl From<String> for ProviderFailure {
+    fn from(message: String) -> Self {
+        Self::new(message)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunFailure {
     Protocol(String),
-    Provider(String),
+    Provider(ProviderFailure),
     Store(String),
     Client(String),
 }
@@ -30,10 +62,15 @@ impl From<crate::Error> for RunFailure {
         use crate::Error;
         match error {
             Error::Protocol(message) | Error::Config(message) => Self::Protocol(message),
-            Error::Provider(message) => Self::Provider(message),
+            Error::Provider(message) => Self::Provider(message.into()),
+            Error::ProviderHttp(response) => Self::Provider(ProviderFailure {
+                message: response.to_string(),
+                status: Some(response.status),
+                retry_after_seconds: response.retry_after_seconds,
+            }),
             Error::Store(message) => Self::Store(message),
             Error::Cancelled => Self::Client("run was cancelled".into()),
-            Error::Http(error) => Self::Provider(error.to_string()),
+            Error::Http(error) => Self::Provider(error.to_string().into()),
             Error::Database(error) => Self::Store(error.to_string()),
             Error::Migration(error) => Self::Store(error.to_string()),
             Error::MigrationTimeout {
