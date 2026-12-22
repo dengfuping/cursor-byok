@@ -1054,7 +1054,10 @@ pub(crate) fn finish_failed(handle: &TransportHandle, error: &Error) -> Result<(
                     allow_command_links_potentially_unsafe_please_only_use_for_handwritten_trusted_markdown: Some(true),
                     is_retryable: Some(true),
                     show_request_id: Some(true),
-                    should_show_immediate_error: Some(false),
+                    // Cursor gates its composer error-recovery path on this
+                    // flag. With `false` the submitted text it cleared is not
+                    // restored to the input box after a provider failure.
+                    should_show_immediate_error: Some(true),
                 }),
                 is_expected: Some(true),
             };

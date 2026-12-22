@@ -264,7 +264,13 @@ async fn provider_failure_keeps_the_initial_checkpoint_then_returns_structured_e
     let custom = decoded.details.unwrap();
     assert_eq!(custom.title, "Provider Error");
     assert_eq!(custom.is_retryable, Some(true));
-    assert_eq!(custom.should_show_immediate_error, Some(false));
+    // Cursor's composer only runs its error handler (and therefore restores the
+    // text it cleared on submit) when the error is showable immediately.
+    assert_eq!(
+        custom.should_show_immediate_error,
+        Some(true),
+        "a failed provider call must leave Cursor's composer error recovery enabled"
+    );
     assert_eq!(
         tokio::time::timeout(std::time::Duration::from_secs(1), output.recv())
             .await
