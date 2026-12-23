@@ -528,11 +528,13 @@ impl ControlService {
         })
     }
 
-    pub async fn calls(&self, limit: i64) -> Result<Vec<CallSummary>> {
-        let mut calls = self
-            .store
-            .llm_calls(limit)
-            .await?
+    pub async fn calls(&self, limit: i64, failed_only: bool) -> Result<Vec<CallSummary>> {
+        let llm_calls = if failed_only {
+            self.store.llm_calls_failed(limit).await?
+        } else {
+            self.store.llm_calls(limit).await?
+        };
+        let mut calls = llm_calls
             .into_iter()
             .map(|call| {
                 let route = call_route(&call.run_id);
@@ -548,6 +550,7 @@ impl ControlService {
                 .official_cursor_traces(limit)
                 .await?
                 .into_iter()
+                .filter(|trace| !failed_only || trace.error_message.is_some())
                 .map(official_call),
         );
         calls.sort_by_key(|call| std::cmp::Reverse(call.call.created_at_ms));

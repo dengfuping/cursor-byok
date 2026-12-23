@@ -311,6 +311,18 @@ impl Store {
         rows.into_iter().map(summary_from_row).collect()
     }
 
+    /// Failed provider calls, newest first, independent of the recent-call window
+    /// so a failure stays reachable after later successful calls push it out.
+    pub async fn llm_calls_failed(&self, limit: i64) -> Result<Vec<LlmCallSummary>> {
+        let rows = sqlx::query(
+            "SELECT * FROM llm_calls WHERE status = 'error' ORDER BY created_at_ms DESC LIMIT ?",
+        )
+        .bind(limit.clamp(1, 500))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(summary_from_row).collect()
+    }
+
     pub async fn llm_call(&self, call_id: &str) -> Result<Option<LlmCallSummary>> {
         sqlx::query("SELECT * FROM llm_calls WHERE call_id = ?")
             .bind(call_id)
@@ -518,5 +530,68 @@ mod tests {
             })
         );
         assert_eq!(store.latest_context_usage("other").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn failed_calls_stay_listed_after_the_normal_call_window() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::connect(&format!(
+            "sqlite://{}",
+            directory.path().join("test.db").display()
+        ))
+        .await
+        .unwrap();
+        let new_call = |call_id: &str| NewLlmCall {
+            call_id: call_id.into(),
+            run_id: format!("run-{call_id}"),
+            conversation_id: "conversation".into(),
+            provider_call_index: 0,
+            model_hash: "model".into(),
+            provider_type: ProviderType::Plugin,
+            provider_url: "plugin://test".into(),
+            request_type: ProviderType::Plugin,
+            request_url: "plugin://test".into(),
+            model_id: "model".into(),
+            display_name: "Model".into(),
+            reasoning_effort: None,
+            fast: false,
+            message_count: 1,
+            tool_count: 0,
+            detailed: false,
+        };
+        store
+            .start_llm_call(&new_call("failed-call"))
+            .await
+            .unwrap();
+        store
+            .finish_llm_call(
+                "failed-call",
+                "error",
+                None,
+                10,
+                Some("provider"),
+                Some("402 Insufficient Balance"),
+            )
+            .await
+            .unwrap();
+        for call_id in ["newer-1", "newer-2", "newer-3"] {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            store.start_llm_call(&new_call(call_id)).await.unwrap();
+            store
+                .finish_llm_call(call_id, "completed", None, 10, None, None)
+                .await
+                .unwrap();
+        }
+
+        let recent = store.llm_calls(2).await.unwrap();
+        assert!(recent.iter().all(|call| call.call_id != "failed-call"));
+        let failed = store.llm_calls_failed(2).await.unwrap();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].call_id, "failed-call");
+        assert_eq!(failed[0].error_kind.as_deref(), Some("provider"));
+        assert_eq!(
+            failed[0].error_message.as_deref(),
+            Some("402 Insufficient Balance")
+        );
     }
 }
