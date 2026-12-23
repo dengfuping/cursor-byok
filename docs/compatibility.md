@@ -13,6 +13,16 @@
 | Cursor 3.29.x 报告的 `BidiAppend` 加 `data_binary` | 已修 | [PR #1](https://github.com/dengfuping/cursor-byok/pull/1)；[报错排查](./troubleshooting.md) |
 | 其它 Cursor 版本和其它功能 | 未验证，直到有人报告 | 用 [issue 表单](https://github.com/dengfuping/cursor-byok/issues/new/choose) |
 
+## 证据里出现过的 Cursor 版本
+
+| Cursor | 仓库里的说法 | 范围 |
+| --- | --- | --- |
+| 3.35.4 | [PR #26](https://github.com/dengfuping/cursor-byok/pull/26)："Real Cursor 3.35.4 end-to-end validation: tool loops, parallel tools, cancellation, subagents, gzip, summarization, context overflow and image attachment" | 维护者做的端到端验证 + 自动化测试；不是每个版本每项功能的矩阵 |
+| 3.29.x | [PR #1](https://github.com/dengfuping/cursor-byok/pull/1)：`BidiAppend` 的 `data_binary` | v1.0.2 的特定修复 |
+| 3.28 | [PR #29](https://github.com/dengfuping/cursor-byok/pull/29)：Cursor 3.28 的 `shouldShowImmediateErrorMessage` 路径 | 针对该版本错误恢复的修复；不是完整兼容性承诺 |
+
+其它版本未知。PR #26 还报告 RunInference 相关的自动化测试从 18 个增至 50 个；仓库里的两个集成测试文件共 39 个 test attribute。
+
 ## Cursor 版本实测回报
 
 这部分缺你的帮助。截至 2026-12-23，还没有公开的逐版本回报。如果你用某个 Cursor 版本成功，告诉我；如果失败，请报 bug。
