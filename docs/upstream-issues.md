@@ -18,7 +18,7 @@
 | [#297](https://github.com/leookun/cursor-byok/issues/297) 工具在长对话环境中的性能严重下降 | 4 | `needs-repro` |  |
 | [#340](https://github.com/leookun/cursor-byok/issues/340) (V0.1.1)Cursor Multitask模式下，子任务完成直接Stopped中断停止了，父任务也没有继续 | 4 | `needs-repro` |  |
 | [#389](https://github.com/leookun/cursor-byok/issues/389) Auto review Support | 4 | `out-of-scope` | Auto review 未实现 |
-| [#86](https://github.com/leookun/cursor-byok/issues/86) 响应出现<think>标签时出现异常中断 | 3 | `needs-repro` |  |
+| [#86](https://github.com/leookun/cursor-byok/issues/86) 响应出现&lt;think&gt;标签时出现异常中断 | 3 | `needs-repro` |  |
 | [#155](https://github.com/leookun/cursor-byok/issues/155) shell 超时 | 3 | `needs-repro` |  |
 | [#184](https://github.com/leookun/cursor-byok/issues/184) gemini模型不支持吗？ | 3 | `out-of-scope` | 本项目没有 Gemini 原生 adapter；可看其它 fork |
 | [#258](https://github.com/leookun/cursor-byok/issues/258) bug : getting response in chinese | 3 | `needs-repro` |  |
