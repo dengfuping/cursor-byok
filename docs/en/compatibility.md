@@ -13,6 +13,16 @@ This page records what the project has actually checked. `unknown` means unteste
 | `BidiAppend` with `data_binary` (reported with Cursor 3.29.x) | Fixed | [PR #1](https://github.com/dengfuping/cursor-byok/pull/1); [Troubleshooting](./troubleshooting.md) |
 | Other Cursor builds and other features | Unknown until reported | Use the [issue forms](https://github.com/dengfuping/cursor-byok/issues/new/choose) |
 
+## Cursor versions referenced in the evidence
+
+| Cursor | What the repo says | Scope |
+| --- | --- | --- |
+| 3.35.4 | [PR #26](https://github.com/dengfuping/cursor-byok/pull/26): "Real Cursor 3.35.4 end-to-end validation: tool loops, parallel tools, cancellation, subagents, gzip, summarization, context overflow and image attachment" | A maintainer-run end-to-end check plus automated tests; not a per-feature matrix for every build |
+| 3.29.x | [PR #1](https://github.com/dengfuping/cursor-byok/pull/1): `BidiAppend` with `data_binary` | A specific fix in v1.0.2 |
+| 3.28 | [PR #29](https://github.com/dengfuping/cursor-byok/pull/29): Cursor 3.28's `shouldShowImmediateErrorMessage` path | A fix that targets this version's error recovery; not a full compatibility claim |
+
+Other versions are unknown. PR #26 also reports that RunInference-specific automated tests grew from 18 to 50; the two integration test files in this repo contain 39 test attributes.
+
 ## Cursor build reports
 
 This is the part that needs your help. At 2026-12-23, no public version-by-version reports have been collected yet. If you use a Cursor build successfully, say so; if it fails, file a bug report.

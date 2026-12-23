@@ -6,7 +6,7 @@
 
 ## 上游归档之后的改动
 
-- **Cursor RunInference 全链路。** v1.1.0 加上新的推理路径：请求与响应适配、工具、reasoning、图片与文件、replay state、取消、用量、上下文溢出和子代理模型解析。旧路径保留。见 [PR #26](https://github.com/dengfuping/cursor-byok/pull/26)。
+- **Cursor RunInference 全链路。** v1.1.0 加上新的推理路径：请求与响应适配、工具、reasoning、图片与文件、replay state、取消、用量、上下文溢出和子代理模型解析。旧路径保留。[PR #26](https://github.com/dengfuping/cursor-byok/pull/26) 记录了 Cursor 3.35.4 的端到端验证；范围见[兼容性](./compatibility.md)。
 - **来自真实故障的修复。** 请求准备阶段的取消、MCP server instructions 与 schema、MCP 展示名、编译后上下文的 token 分类、后台任务通知、默认 1M 上下文窗口。
 - **文档与支持面。** 双语使用指南、[兼容性页](./compatibility.md)、issue 表单和 [安全策略](https://github.com/dengfuping/cursor-byok/blob/main/SECURITY.md)。
 

@@ -6,7 +6,7 @@ This is a community fork of [leookun/cursor-byok](https://github.com/leookun/cur
 
 ## Changes since upstream was archived
 
-- **Cursor RunInference, end to end.** v1.1.0 adds the new inference path: request and response adaptation, tools, reasoning, images and files, replay state, cancellation, usage, context overflow and subagent model resolution. The legacy path is kept. See [PR #26](https://github.com/dengfuping/cursor-byok/pull/26).
+- **Cursor RunInference, end to end.** v1.1.0 adds the new inference path: request and response adaptation, tools, reasoning, images and files, replay state, cancellation, usage, context overflow and subagent model resolution. The legacy path is kept. [PR #26](https://github.com/dengfuping/cursor-byok/pull/26) records an end-to-end check on Cursor 3.35.4. See [Compatibility](./compatibility.md) for scope.
 - **Fixes that came from real failures.** Cancellation while a request is preparing, MCP server instructions and schemas, MCP display names, token accounting for compiled context, background task notifications, and the 1M default context window.
 - **Docs and a support surface.** A bilingual guide, a [compatibility page](./compatibility.md), issue forms and a [security policy](https://github.com/dengfuping/cursor-byok/blob/main/SECURITY.md).
 
