@@ -1,0 +1,16 @@
+docs/en/upstream-issues.md
+  h_98470968a255e0 21
+docs/upstream-issues.md
+  h_98470968a255e0 21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.2",
+  "base_commit_sha": "940299355b8e0ee39b70b50eb88486dd8af8d30c",
+  "prompts": {},
+  "humans": {
+    "h_98470968a255e0": {
+      "author": "诸岳 <fuping.dfp@antgroup.com>"
+    }
+  }
+}
