@@ -1,0 +1,14 @@
+server/tests/interrupt.rs
+  h_f99a5e82bb4645 2136-2201
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "1018ff8394fe80913c2a9b686e05f2992dad0c30",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}

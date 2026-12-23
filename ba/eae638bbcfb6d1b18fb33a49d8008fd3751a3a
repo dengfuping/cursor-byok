@@ -1,0 +1,46 @@
+.github/ISSUE_TEMPLATE/bug.yml
+  h_98470968a255e0 1-61
+.github/ISSUE_TEMPLATE/config.yml
+  h_98470968a255e0 1-8
+.github/ISSUE_TEMPLATE/feature.yml
+  h_98470968a255e0 1-26
+.github/PULL_REQUEST_TEMPLATE.md
+  h_98470968a255e0 1-17
+.github/workflows/ci.yml
+  h_98470968a255e0 67-86
+CONTRIBUTING.md
+  h_98470968a255e0 1-38
+README-CN.md
+  h_98470968a255e0 18-21,235-236,242
+README.md
+  h_98470968a255e0 18-21,209-210,214
+SECURITY.md
+  h_98470968a255e0 1-36
+docs/.vitepress/config.mts
+  h_98470968a255e0 16-17,33-34,61-62,92,126
+docs/compatibility.md
+  h_98470968a255e0 1-37
+docs/en/compatibility.md
+  h_98470968a255e0 1-37
+docs/en/index.md
+  h_98470968a255e0 41-42
+docs/en/why-this-fork.md
+  h_98470968a255e0 1-42
+docs/index.md
+  h_98470968a255e0 41-42
+docs/why-this-fork.md
+  h_98470968a255e0 1-42
+ops/metrics.md
+  h_98470968a255e0 1-44
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.2",
+  "base_commit_sha": "baeae638bbcfb6d1b18fb33a49d8008fd3751a3a",
+  "prompts": {},
+  "humans": {
+    "h_98470968a255e0": {
+      "author": "诸岳 <fuping.dfp@antgroup.com>"
+    }
+  }
+}
