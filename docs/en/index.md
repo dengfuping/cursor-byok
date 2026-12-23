@@ -40,6 +40,7 @@ Auto only routes to Cursor's official models. Without official quota you must se
 | Mixing with official quota, where data lives | [FAQ](./faq.md) |
 | Which Cursor versions and features are verified? | [Compatibility](./compatibility.md) |
 | What changed in this fork, and how does it compare with the other forks? | [What this fork changes](./why-this-fork.md) |
+| Which upstream issues are still open? | [Upstream issue snapshot](./upstream-issues.md) |
 
 ## Version and upgrades
 

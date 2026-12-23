@@ -16,6 +16,7 @@ const zhText = {
   compatibility: "兼容性",
   whyFork: "这个 fork 改了什么",
   runinference: "RunInference 笔记",
+  upstreamIssues: "上游 issue 快照",
   troubleshooting: "报错排查",
   faq: "常见问题"
 };
@@ -34,6 +35,7 @@ const enText = {
   compatibility: "Compatibility",
   whyFork: "What this fork changes",
   runinference: "RunInference notes",
+  upstreamIssues: "Upstream issue snapshot",
   troubleshooting: "Troubleshooting",
   faq: "FAQ"
 };
@@ -63,6 +65,7 @@ function sidebar(text: typeof zhText, prefix: string) {
         { text: text.compatibility, link: `${prefix}/compatibility` },
         { text: text.whyFork, link: `${prefix}/why-this-fork` },
         { text: text.runinference, link: `${prefix}/runinference` },
+        { text: text.upstreamIssues, link: `${prefix}/upstream-issues` },
         { text: text.troubleshooting, link: `${prefix}/troubleshooting` },
         { text: text.faq, link: `${prefix}/faq` }
       ]
