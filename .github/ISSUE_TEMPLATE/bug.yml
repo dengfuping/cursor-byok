@@ -1,0 +1,61 @@
+name: Bug report
+description: Report a bug in cursor-byok
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove API keys, tokens, `ca.key`, account cookies, and private prompt content before posting.
+  - type: input
+    id: byok-version
+    attributes:
+      label: cursor-byok version
+      placeholder: "1.1.0"
+    validations:
+      required: true
+  - type: input
+    id: cursor-version
+    attributes:
+      label: Cursor version and OS
+      placeholder: "Cursor 3.28.7, macOS 15.3 (arm64)"
+    validations:
+      required: true
+  - type: dropdown
+    id: path
+    attributes:
+      label: Which path?
+      options:
+        - RunInference (new Cursor inference path)
+        - Legacy inference path
+        - Model connection or protocol
+        - MCP / Skills / Subagents
+        - UI or settings
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model provider and protocol
+      placeholder: "Example: my gateway, OpenAI Responses API"
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Give the steps that reproduce it, what you expected, and what actually happened.
+      placeholder: "1. ...\n2. ...\n\nExpected:\nActual:"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots (redacted)
+      description: Remove API keys, tokens, local paths you do not want public, and private prompt content.
+      render: text
+  - type: checkboxes
+    id: secrets
+    attributes:
+      label: Before posting
+      options:
+        - label: I removed API keys, tokens, ca.key, account cookies, and private conversation content.
+          required: true

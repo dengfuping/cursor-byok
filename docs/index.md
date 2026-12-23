@@ -38,6 +38,8 @@ Auto 只会使用 Cursor 官方模型，不会走你配置的模型通道。没�
 | 端口、代理、外部 API、定价、开机启动 | [系统设置](./settings.md) |
 | 报错信息看不懂 | [报错排查](./troubleshooting.md) |
 | 能否和官方账号混用、数据在哪 | [常见问题](./faq.md) |
+| 哪些 Cursor 版本和功能验证过？ | [兼容性](./compatibility.md) |
+| 这个 fork 改了什么，和其它 fork 怎么比？ | [这个 fork 改了什么](./why-this-fork.md) |
 
 ## 版本与升级
 
