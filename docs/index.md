@@ -40,6 +40,7 @@ Auto 只会使用 Cursor 官方模型，不会走你配置的模型通道。没�
 | 能否和官方账号混用、数据在哪 | [常见问题](./faq.md) |
 | 哪些 Cursor 版本和功能验证过？ | [兼容性](./compatibility.md) |
 | 这个 fork 改了什么，和其它 fork 怎么比？ | [这个 fork 改了什么](./why-this-fork.md) |
+| 上游还有哪些没关的 issue？ | [上游 issue 快照](./upstream-issues.md) |
 
 ## 版本与升级
 
