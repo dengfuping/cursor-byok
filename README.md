@@ -15,6 +15,10 @@ cursor-byok is a local implementation of Cursor's backend.
 
 **Maintained fork.** The original [leookun/cursor-byok](https://github.com/leookun/cursor-byok) repository is archived and no longer ships fixes or releases. This repository is the maintained continuation: downloads, documentation, issues and updates live here. If you run 1.0.3 or older, [upgrade once manually](https://dengfuping.github.io/cursor-byok/en/install#upgrading-from-an-older-version); automatic updates from this repository start at 1.0.4.
 
+**What this fork adds.** v1.1.0 implements Cursor's new RunInference path end to end and keeps the legacy path working. See [Compatibility](https://dengfuping.github.io/cursor-byok/en/compatibility) for what was actually verified, and [What this fork changes](https://dengfuping.github.io/cursor-byok/en/why-this-fork) for the changes since upstream was archived.
+
+> This is an independent community fork. It is not affiliated with Cursor and is not an official successor to the archived upstream.
+
 ![Connect cursor-byok to a wide range of model APIs](./images/en-brand-1.png)
 
 ![cursor-byok dashboard](./images/en-home-1.png)
@@ -202,10 +206,12 @@ The project will continue to improve model compatibility, Agent tooling, local r
 ## Community and Support
 
 - [GitHub Issues](https://github.com/dengfuping/cursor-byok/issues)
+- [GitHub Discussions](https://github.com/dengfuping/cursor-byok/discussions) — setup questions, ideas and compatibility reports
+- [Security policy](./SECURITY.md) — report vulnerabilities privately
 
 ## Development and Contributing
 
-Issues and pull requests are welcome. See [AGENTS.md](./AGENTS.md) for the architecture and communication conventions, and the [Makefile](./Makefile) for the check, development, and build commands.
+Issues and pull requests are welcome. See [CONTRIBUTING.md](./CONTRIBUTING.md), [AGENTS.md](./AGENTS.md) for the architecture and communication conventions, and the [Makefile](./Makefile) for the check, development, and build commands.
 
 ## Contributors
 

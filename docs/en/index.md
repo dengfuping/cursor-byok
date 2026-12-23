@@ -38,6 +38,8 @@ Auto only routes to Cursor's official models. Without official quota you must se
 | Ports, proxy, external API, pricing, startup | [Settings](./settings.md) |
 | An error message you cannot read | [Troubleshooting](./troubleshooting.md) |
 | Mixing with official quota, where data lives | [FAQ](./faq.md) |
+| Which Cursor versions and features are verified? | [Compatibility](./compatibility.md) |
+| What changed in this fork, and how does it compare with the other forks? | [What this fork changes](./why-this-fork.md) |
 
 ## Version and upgrades
 

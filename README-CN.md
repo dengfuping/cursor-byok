@@ -15,6 +15,10 @@ cursor-byok 是一个运行在本机的 Cursor 模型网关，帮助你在 Curso
 
 **维护版 fork。** 原仓库 [leookun/cursor-byok](https://github.com/leookun/cursor-byok) 已归档，不再提供修复或新版本。本仓库继续维护 cursor-byok：请从这里下载、阅读文档、反馈问题和获取更新。1.0.3 及更早版本需要[手动升级一次](https://dengfuping.github.io/cursor-byok/install#从旧版本升级)；从 1.0.4 起，应用内更新指向本仓库。
 
+**这个 fork 多做了什么。** v1.1.0 端到端实现了 Cursor 的新 RunInference 链路，同时保留旧路径。实际验证范围见[兼容性](https://dengfuping.github.io/cursor-byok/compatibility)；上游归档后的改动见[这个 fork 改了什么](https://dengfuping.github.io/cursor-byok/why-this-fork)。
+
+> 这是独立的社区 fork，与 Cursor 官方无关联，也不是已归档上游的官方继任者。
+
 ![将 cursor-byok 连接到多种模型 API](./images/zh-brand-1.png)
 
 ![cursor-byok 控制面板](./images/zh-home-1.png)
@@ -228,12 +232,14 @@ make build-docker    # 构建 Docker 镜像
 ## 社区与反馈
 
 - [GitHub Issues](https://github.com/dengfuping/cursor-byok/issues)
+- [GitHub Discussions](https://github.com/dengfuping/cursor-byok/discussions) — 安装问题、想法与兼容性回报
+- [安全策略](./SECURITY.md) — 私下报告安全问题
 
 提交问题时，请附上操作系统、cursor-byok 版本、模型类型、请求协议、已脱敏的服务地址、错误信息和复现步骤。请勿公开 API Key 或其他凭据。
 
 ## 参与贡献
 
-欢迎提交 Issue 和 Pull Request。提交代码前请先阅读 [AGENTS.md](./AGENTS.md) 中的架构与沟通约定，并运行 `make check` 确认格式、测试和前端构建检查通过。
+欢迎提交 Issue 和 Pull Request。提交代码前请先阅读 [CONTRIBUTING.md](./CONTRIBUTING.md) 与 [AGENTS.md](./AGENTS.md) 中的架构与沟通约定，并运行 `make check` 确认格式、测试和前端构建检查通过。
 
 ## 许可证
 

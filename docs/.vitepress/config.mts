@@ -13,6 +13,8 @@ const zhText = {
   plugins: "插件配置",
   tab: "TAB 补全",
   settings: "系统设置",
+  compatibility: "兼容性",
+  whyFork: "这个 fork 改了什么",
   troubleshooting: "报错排查",
   faq: "常见问题"
 };
@@ -28,6 +30,8 @@ const enText = {
   plugins: "Plugins",
   tab: "TAB completion",
   settings: "Settings",
+  compatibility: "Compatibility",
+  whyFork: "What this fork changes",
   troubleshooting: "Troubleshooting",
   faq: "FAQ"
 };
@@ -54,6 +58,8 @@ function sidebar(text: typeof zhText, prefix: string) {
     {
       text: text.help,
       items: [
+        { text: text.compatibility, link: `${prefix}/compatibility` },
+        { text: text.whyFork, link: `${prefix}/why-this-fork` },
         { text: text.troubleshooting, link: `${prefix}/troubleshooting` },
         { text: text.faq, link: `${prefix}/faq` }
       ]
@@ -83,6 +89,7 @@ export default defineConfig({
         nav: [
           { text: "使用指南", link: "/install" },
           { text: "排错", link: "/troubleshooting" },
+          { text: "兼容性", link: "/compatibility" },
           { text: "下载", link: `${repository}/releases/latest` },
           { text: "Issues", link: `${repository}/issues` }
         ],
@@ -116,6 +123,7 @@ export default defineConfig({
         nav: [
           { text: "Guide", link: "/en/install" },
           { text: "Troubleshooting", link: "/en/troubleshooting" },
+          { text: "Compatibility", link: "/en/compatibility" },
           { text: "Download", link: `${repository}/releases/latest` },
           { text: "Issues", link: `${repository}/issues` }
         ],
