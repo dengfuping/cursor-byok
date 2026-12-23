@@ -4,6 +4,8 @@
 
 这页只记录项目实际检查过的内容。「未知」表示没有验证，不代表不能用。Cursor 每次升级都带来新的验证题。
 
+> **当前客户端实际走哪条路。** `main` 仍然会修改 Cursor 的 Statsig bootstrap，让客户端走 `agent.v1`（`server/src/cursor/services/analytics.rs`，`disable_run_inference`）。下面写的 RunInference 链路已实现、有测试，但在现在的构建里不是默认路径。这一点哪天变了会在本页写清。
+
 ## 协议与能力
 
 | 领域 | 状态 | 证据 |

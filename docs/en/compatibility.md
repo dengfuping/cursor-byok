@@ -4,6 +4,8 @@ Last updated: 2026-12-23 · Applies to: `main` and the latest release, v1.1.0
 
 This page records what the project has actually checked. `unknown` means untested, not broken. A Cursor release is a new claim to verify.
 
+> **Where the client runs today.** `main` still patches Cursor's Statsig bootstrap to keep the client on `agent.v1` (`server/src/cursor/services/analytics.rs`, `disable_run_inference`). The RunInference path below is implemented and tested; it is not the default path in these builds. We will say here when that changes.
+
 ## Protocol and feature coverage
 
 | Area | Status | Evidence |
