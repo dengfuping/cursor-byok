@@ -7,6 +7,26 @@ use axum::{
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// A provider HTTP response that was not successful. The structured fields
+/// let the Run decide whether waiting can help without re-parsing the
+/// rendered message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderHttpError {
+    pub label: String,
+    pub status: u16,
+    pub body: String,
+    pub retry_after_seconds: Option<u64>,
+}
+
+impl std::fmt::Display for ProviderHttpError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match axum::http::StatusCode::from_u16(self.status) {
+            Ok(status) => write!(formatter, "{} {}: {}", self.label, status, self.body),
+            Err(_) => write!(formatter, "{} {}: {}", self.label, self.status, self.body),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("configuration error: {0}")]
@@ -15,6 +35,8 @@ pub enum Error {
     Protocol(String),
     #[error("provider error: {0}")]
     Provider(String),
+    #[error("provider error: {0}")]
+    ProviderHttp(ProviderHttpError),
     #[error("store error: {0}")]
     Store(String),
     #[error("run was cancelled")]
@@ -48,7 +70,7 @@ impl IntoResponse for Error {
                 StatusCode::BAD_REQUEST
             }
             Self::RunNotFound(_) => StatusCode::NOT_FOUND,
-            Self::Provider(_) | Self::Http(_) => StatusCode::BAD_GATEWAY,
+            Self::Provider(_) | Self::ProviderHttp(_) | Self::Http(_) => StatusCode::BAD_GATEWAY,
             Self::Cancelled => StatusCode::CONFLICT,
             Self::Store(_)
             | Self::Database(_)

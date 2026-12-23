@@ -14,10 +14,8 @@ use crate::{
 };
 
 use super::{
-    consume_model_cycle,
-    model_retry::{should_retry, MODEL_RETRY_DELAY},
-    CommitBarrier, CommitCause, MessagesCommitted, RunCommand, RunEvent, RunFailure, RunOutcome,
-    RunPort,
+    consume_model_cycle, model_retry::retry_delay, CommitBarrier, CommitCause, MessagesCommitted,
+    RunCommand, RunEvent, RunFailure, RunOutcome, RunPort,
 };
 
 pub struct RunEngine {
@@ -184,6 +182,7 @@ impl RunEngine {
         // per run. A second refusal after compacting means the current input
         // itself does not fit, and compacting again would only destroy history.
         let mut overflow_compacted = false;
+        let mut recovery_waited = std::time::Duration::ZERO;
         'model: loop {
             if cancellation.is_cancelled() {
                 return (RunOutcome::Cancelled, usage);
@@ -401,8 +400,8 @@ impl RunEngine {
                         // same prompt and gets the same refusal.
                         if !overflow_compacted
                             && prepared.action != RunAction::Compact
-                            && matches!(&cycle_failure.failure, RunFailure::Provider(message)
-                                if super::compaction::is_context_overflow(message))
+                            && matches!(&cycle_failure.failure, RunFailure::Provider(provider)
+                                if super::compaction::is_context_overflow(&provider.message))
                         {
                             tracing::warn!(
                                 provider_call_index,
@@ -443,16 +442,26 @@ impl RunEngine {
                                 Err(outcome) => return (outcome, usage),
                             }
                         }
-                        if !should_retry(&cycle_failure, retries) {
+                        let Some(delay) = retry_delay(&cycle_failure, retries) else {
                             return (RunOutcome::Failed(cycle_failure.failure), usage);
+                        };
+                        if cycle_failure.retry == super::model_retry::RetryClass::WaitForRecovery {
+                            if !super::model_retry::recovery_budget_allows(recovery_waited, delay) {
+                                tracing::warn!(
+                                    provider_call_index,
+                                    waited_ms = recovery_waited.as_millis() as u64,
+                                    "provider did not recover within the retry budget"
+                                );
+                                return (RunOutcome::Failed(cycle_failure.failure), usage);
+                            }
+                            recovery_waited = recovery_waited.saturating_add(delay);
                         }
                         retries += 1;
                         let message = failure_message(&cycle_failure.failure);
                         tracing::warn!(
                             provider_call_index,
                             retries,
-                            max_retries = super::model_retry::MAX_MODEL_RETRIES,
-                            delay_ms = MODEL_RETRY_DELAY.as_millis() as u64,
+                            delay_ms = delay.as_millis() as u64,
                             %message,
                             checkpoint_id = checkpoint.0,
                             "model attempt failed; retrying from current checkpoint"
@@ -470,7 +479,7 @@ impl RunEngine {
                             return (client_failure(), usage);
                         }
 
-                        let delay = tokio::time::sleep(MODEL_RETRY_DELAY);
+                        let delay = tokio::time::sleep(delay);
                         tokio::pin!(delay);
                         loop {
                             tokio::select! {
@@ -537,6 +546,7 @@ impl RunEngine {
                     }
                 }
             };
+            recovery_waited = std::time::Duration::ZERO;
             if let Some(cycle_usage) = cycle.usage {
                 update_context_usage_anchor(
                     &mut context_usage_anchor,
@@ -1115,8 +1125,8 @@ pub(super) fn client_failure() -> RunOutcome {
 fn failure_message(failure: &RunFailure) -> String {
     match failure {
         RunFailure::Protocol(message)
-        | RunFailure::Provider(message)
         | RunFailure::Store(message)
         | RunFailure::Client(message) => message.clone(),
+        RunFailure::Provider(provider) => provider.message.clone(),
     }
 }

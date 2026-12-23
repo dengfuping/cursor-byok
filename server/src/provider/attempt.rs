@@ -2,7 +2,7 @@
 
 use tokio_util::sync::CancellationToken;
 
-use crate::{Error, Result};
+use crate::{error::ProviderHttpError, Error, Result};
 
 use super::CallRecorder;
 
@@ -34,14 +34,21 @@ where
         return Ok(Attempt::Response(response));
     }
     let status = response.status();
+    let retry_after_seconds = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok());
     let bytes = tokio::select! {
         _ = cancellation.cancelled() => return Ok(Attempt::Cancelled),
         bytes = response.bytes() => bytes,
     }?;
-    Err(Error::Provider(format!(
-        "{label} {status}: {}",
-        String::from_utf8_lossy(&bytes)
-    )))
+    Err(Error::ProviderHttp(ProviderHttpError {
+        label: label.to_owned(),
+        status: status.as_u16(),
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+        retry_after_seconds,
+    }))
 }
 
 #[cfg(test)]
@@ -69,9 +76,33 @@ mod tests {
         let error = send_once("test", || client.get(&url), &CancellationToken::new(), None)
             .await
             .unwrap_err();
-        assert!(
-            matches!(error, Error::Provider(message) if message.contains("503") && message.contains("down"))
+        assert_eq!(
+            error.to_string(),
+            "provider error: test 503 Service Unavailable: down"
         );
+        let Error::ProviderHttp(response) = error else {
+            panic!("expected a structured provider HTTP error");
+        };
+        assert_eq!(response.status, 503);
+        assert_eq!(response.body, "down");
+        assert_eq!(response.retry_after_seconds, None);
+    }
+
+    #[tokio::test]
+    async fn retry_after_header_is_kept_with_the_failed_attempt() {
+        let url = server(
+            b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 30\r\nContent-Length: 4\r\n\r\nslow",
+        )
+        .await;
+        let client = reqwest::Client::new();
+        let error = send_once("test", || client.get(&url), &CancellationToken::new(), None)
+            .await
+            .unwrap_err();
+        let Error::ProviderHttp(response) = error else {
+            panic!("expected a structured provider HTTP error");
+        };
+        assert_eq!(response.status, 429);
+        assert_eq!(response.retry_after_seconds, Some(30));
     }
 
     #[tokio::test]

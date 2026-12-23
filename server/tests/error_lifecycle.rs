@@ -14,6 +14,7 @@ use cursor_server::{
         proto::{agent::v1 as pb, aiserver::v1 as ai},
     },
     cursor::{TransportCommand, TransportParent, TransportRegistry},
+    error::ProviderHttpError,
     model::{MessageContent, Role},
     provider::{FinishReason, ModelEvent},
     Error,
@@ -705,6 +706,244 @@ async fn assert_run_starts_without_parent_dependency(
     .await
     .unwrap();
     assert_eq!(row, ("root".into(), None, None));
+}
+
+#[tokio::test]
+async fn quota_exhaustion_waits_and_continues_when_the_quota_returns() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let provider = fake_provider::FakeProvider::default();
+    provider.push_error(Error::Provider(
+        "OpenAI Responses 402 Payment Required: {\"error\":{\"message\":\"Insufficient Balance\",\"type\":\"insufficient_balance_error\"}}".into(),
+    ));
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "after-quota".into(),
+        },
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("continued after quota".into()),
+        ModelEvent::TextEnd,
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let assets = PromptAssets::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("prompt/cursor")
+            .as_path(),
+    )
+    .unwrap();
+    let registry = TransportRegistry::new(
+        store.clone(),
+        Arc::new(provider.clone()),
+        PromptCompiler::new(assets),
+    );
+    let handle = registry.get_or_create("quota-request").await.unwrap();
+    let mut output = handle.subscribe();
+    handle
+        .command(TransportCommand::Append {
+            seqno: 0,
+            message: Box::new(protocol_client_run("quota", "quota-user")),
+        })
+        .await
+        .unwrap();
+
+    let mut seqno = 1;
+    let mut text = String::new();
+    let terminal_json = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let frame = output.recv().await.expect("RunSSE closed before EndStream");
+            let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
+            if flags & connect::END_STREAM_FLAG != 0 {
+                break serde_json::from_slice::<serde_json::Value>(&payload).unwrap();
+            }
+            let server = pb::AgentServerMessage::decode(payload).unwrap();
+            match server.message {
+                Some(pb::agent_server_message::Message::KvServerMessage(kv)) => {
+                    handle
+                        .command(TransportCommand::Append {
+                            seqno,
+                            message: Box::new(kv_ack(kv.id)),
+                        })
+                        .await
+                        .unwrap();
+                    seqno += 1;
+                }
+                Some(pb::agent_server_message::Message::InteractionUpdate(update)) => {
+                    if let Some(pb::interaction_update::Message::TextDelta(delta)) = update.message
+                    {
+                        text.push_str(&delta.text);
+                    }
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("quota retry must not give up before the quota returns");
+
+    assert_eq!(text, "continued after quota");
+    assert!(terminal_json.get("error").is_none(), "{terminal_json}");
+    assert_eq!(provider.requests().len(), 2);
+    let (status, failure_summary): (String, Option<String>) =
+        sqlx::query_as("SELECT status, failure_summary FROM runs WHERE cursor_request_id = ?")
+            .bind("quota-request")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(status, "completed");
+    assert_eq!(failure_summary, None);
+}
+
+#[tokio::test]
+async fn transient_outage_waits_and_continues_when_the_provider_returns() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let provider = fake_provider::FakeProvider::default();
+    provider.push_error(Error::ProviderHttp(ProviderHttpError {
+        label: "OpenAI Responses".into(),
+        status: 503,
+        body: "Service Unavailable".into(),
+        retry_after_seconds: None,
+    }));
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "after-outage".into(),
+        },
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("continued after outage".into()),
+        ModelEvent::TextEnd,
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let assets = PromptAssets::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("prompt/cursor")
+            .as_path(),
+    )
+    .unwrap();
+    let registry = TransportRegistry::new(
+        store.clone(),
+        Arc::new(provider.clone()),
+        PromptCompiler::new(assets),
+    );
+    let handle = registry.get_or_create("outage-request").await.unwrap();
+    let mut output = handle.subscribe();
+    handle
+        .command(TransportCommand::Append {
+            seqno: 0,
+            message: Box::new(protocol_client_run("outage", "outage-user")),
+        })
+        .await
+        .unwrap();
+
+    let mut seqno = 1;
+    let mut text = String::new();
+    let terminal_json = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let frame = output.recv().await.expect("RunSSE closed before EndStream");
+            let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
+            if flags & connect::END_STREAM_FLAG != 0 {
+                break serde_json::from_slice::<serde_json::Value>(&payload).unwrap();
+            }
+            let server = pb::AgentServerMessage::decode(payload).unwrap();
+            match server.message {
+                Some(pb::agent_server_message::Message::KvServerMessage(kv)) => {
+                    handle
+                        .command(TransportCommand::Append {
+                            seqno,
+                            message: Box::new(kv_ack(kv.id)),
+                        })
+                        .await
+                        .unwrap();
+                    seqno += 1;
+                }
+                Some(pb::agent_server_message::Message::InteractionUpdate(update)) => {
+                    if let Some(pb::interaction_update::Message::TextDelta(delta)) = update.message
+                    {
+                        text.push_str(&delta.text);
+                    }
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("a transient outage must not end the run before the provider returns");
+
+    assert_eq!(text, "continued after outage");
+    assert!(terminal_json.get("error").is_none(), "{terminal_json}");
+    assert_eq!(provider.requests().len(), 2);
+    let (status, failure_summary): (String, Option<String>) =
+        sqlx::query_as("SELECT status, failure_summary FROM runs WHERE cursor_request_id = ?")
+            .bind("outage-request")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(status, "completed");
+    assert_eq!(failure_summary, None);
+}
+
+#[tokio::test]
+async fn rejected_provider_request_is_not_retried() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let provider = fake_provider::FakeProvider::default();
+    provider.push_error(Error::ProviderHttp(ProviderHttpError {
+        label: "OpenAI Chat".into(),
+        status: 401,
+        body: "invalid api key".into(),
+        retry_after_seconds: None,
+    }));
+    let assets = PromptAssets::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("prompt/cursor")
+            .as_path(),
+    )
+    .unwrap();
+    let registry = TransportRegistry::new(
+        store.clone(),
+        Arc::new(provider.clone()),
+        PromptCompiler::new(assets),
+    );
+    let handle = registry.get_or_create("rejected-request").await.unwrap();
+    let mut output = handle.subscribe();
+    handle
+        .command(TransportCommand::Append {
+            seqno: 0,
+            message: Box::new(protocol_client_run("rejected", "rejected-user")),
+        })
+        .await
+        .unwrap();
+
+    let mut seqno = 1;
+    let terminal_json = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let frame = output.recv().await.expect("RunSSE closed before EndStream");
+            let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
+            if flags & connect::END_STREAM_FLAG != 0 {
+                break serde_json::from_slice::<serde_json::Value>(&payload).unwrap();
+            }
+            let server = pb::AgentServerMessage::decode(payload).unwrap();
+            if let Some(pb::agent_server_message::Message::KvServerMessage(kv)) = server.message {
+                handle
+                    .command(TransportCommand::Append {
+                        seqno,
+                        message: Box::new(kv_ack(kv.id)),
+                    })
+                    .await
+                    .unwrap();
+                seqno += 1;
+            }
+        }
+    })
+    .await
+    .expect("a rejected request must fail without waiting for a retry");
+
+    assert!(terminal_json.get("error").is_some(), "{terminal_json}");
+    assert_eq!(provider.requests().len(), 1, "401 must not be retried");
+    let (status, failure_summary): (String, Option<String>) =
+        sqlx::query_as("SELECT status, failure_summary FROM runs WHERE cursor_request_id = ?")
+            .bind("rejected-request")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(status, "failed");
+    assert!(failure_summary.unwrap().contains("401"));
 }
 
 fn client_run() -> pb::AgentClientMessage {
