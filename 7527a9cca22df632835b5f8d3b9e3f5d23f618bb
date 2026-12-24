@@ -1,0 +1,16 @@
+server/tests/interrupt.rs
+  h_f99a5e82bb4645 2202-2251
+server/tests/run_inference_provider.rs
+  h_f99a5e82bb4645 18-19,781-913
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "7527a9cca22df632835b5f8d3b9e3f5d23f618bb",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}

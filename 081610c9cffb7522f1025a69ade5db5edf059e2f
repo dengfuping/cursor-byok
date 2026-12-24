@@ -1,0 +1,32 @@
+apps/desktop/src/features/calls/CallsPage.tsx
+  h_f99a5e82bb4645 4,6,12,35-40
+apps/desktop/src/i18n/generated/catalog.json
+  h_f99a5e82bb4645 2495-2506,2622-2623,2853,2858
+apps/desktop/src/i18n/locales/en-US.json
+  h_f99a5e82bb4645 171
+apps/desktop/src/i18n/locales/pt-BR.json
+  h_f99a5e82bb4645 171
+apps/desktop/src/i18n/locales/zh-CN.json
+  h_f99a5e82bb4645 171
+apps/desktop/src/shared/api.ts
+  h_f99a5e82bb4645 526
+apps/desktop/src/shared/store/appStore.ts
+  h_f99a5e82bb4645 15,37,93,249,254-257
+server/src/control/calls.rs
+  h_f99a5e82bb4645 16-17,24
+server/src/control/service.rs
+  h_f99a5e82bb4645 531-537,553
+server/src/store/llm_calls.rs
+  h_f99a5e82bb4645 314-325,534-596
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.1",
+  "base_commit_sha": "081610c9cffb7522f1025a69ade5db5edf059e2f",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}

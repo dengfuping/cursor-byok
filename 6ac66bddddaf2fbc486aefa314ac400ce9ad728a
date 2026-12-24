@@ -1,0 +1,18 @@
+docs/.vitepress/config.mts
+  h_98470968a255e0 18,36,65
+docs/en/runinference.md
+  h_98470968a255e0 1-50
+docs/runinference.md
+  h_98470968a255e0 1-50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.2",
+  "base_commit_sha": "6ac66bddddaf2fbc486aefa314ac400ce9ad728a",
+  "prompts": {},
+  "humans": {
+    "h_98470968a255e0": {
+      "author": "诸岳 <fuping.dfp@antgroup.com>"
+    }
+  }
+}
