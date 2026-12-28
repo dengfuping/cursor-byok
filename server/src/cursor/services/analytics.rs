@@ -15,12 +15,12 @@ use crate::{api::cursor::proxy, Error, Result};
 pub const BOOTSTRAP_STATSIG_PATH: &str = "/aiserver.v1.AnalyticsService/BootstrapStatsig";
 const AGENT_RETRIES_GATE: &str = "nal_agent_retries";
 const LOCAL_RULE: &str = "local_enabled";
-/// Cursor rolls its server-driven agent loop out through Statsig. That loop
-/// replaces `agent.v1.AgentRunRequest` with `aiserver.v1.RunInferenceClientMessage`,
-/// which a local BYOK server cannot serve: the run, model routing, prompt
-/// assembly and the agent loop all move to Cursor's backend. Keep the client on
-/// the protocol this server implements.
+/// Cursor selects the RunInference protocol through its own Statsig gates. The
+/// local server handles both that path and `agent.v1`, so these gates pass
+/// through unchanged.
 const RUN_INFERENCE_CONFIG: &str = "run_inference";
+/// The RunInference websocket transport has no local route; only the Connect
+/// HTTP endpoints `RunInference` and `RunInferenceSSE` exist.
 const RUN_INFERENCE_WEBSOCKET_CLIENT: &str = "run_inference_websocket_client";
 
 #[derive(Clone, PartialEq, Message)]
@@ -59,56 +59,49 @@ fn patch_upstream(response: proxy::BufferedResponse) -> Result<Response<Body>> {
     let mut message = BootstrapStatsigResponse::decode(payload)?;
     let mut config = serde_json::from_str::<Value>(&message.config)?;
     enable_agent_retries(&mut config)?;
-    let disabled = disable_run_inference(&mut config);
+    let inference_configs = inference_config_names(&config);
+    let removed = disable_run_inference_websocket(&mut config);
     tracing::info!(
-        disabled,
-        inference_configs = %inference_config_names(&config),
+        removed,
+        %inference_configs,
         "patched Cursor Statsig bootstrap"
     );
     message.config = serde_json::to_string(&config)?;
     Ok(response.with_body(encode_unary(&message, framed)))
 }
 
-/// Removes every `run_inference*` gate and config, so the client keeps using
-/// `agent.v1` frames.
+/// Removes the RunInference websocket transport switch from the bootstrap.
 ///
-/// A local bootstrap without these entries makes the agent host pick the legacy
-/// protocol; leaving them in place with `enabled: false` does not (verified
-/// against a live client).
-fn disable_run_inference(config: &mut Value) -> usize {
-    let mut disabled = 0;
-    if let Some(gates) = config
-        .get_mut("feature_gates")
-        .and_then(Value::as_object_mut)
-    {
-        for (name, gate) in gates.iter_mut() {
-            if !is_run_inference(name) {
-                continue;
-            }
-            gate["value"] = Value::Bool(false);
-            disabled += 1;
-        }
-    }
+/// The agent host chooses the protocol from its own `run_inference*` gates, and
+/// this server serves either path. Only the websocket transport stays off: the
+/// local server exposes the Connect HTTP `RunInference` and
+/// `RunInferenceSSE` routes but no websocket endpoint. The switch lives inside
+/// the `agent_transport` config, so the field must be gone; setting
+/// `enabled: false` does not turn it off.
+fn disable_run_inference_websocket(config: &mut Value) -> usize {
     let hashed = statsig_key(config, RUN_INFERENCE_WEBSOCKET_CLIENT);
+    let mut removed = 0;
     for section in ["dynamic_configs", "layer_configs"] {
         let Some(entries) = config.get_mut(section).and_then(Value::as_object_mut) else {
             continue;
         };
         for (name, entry) in entries.iter_mut() {
-            let removed = remove_run_inference_fields(entry);
-            if removed > 0 {
+            let count = remove_run_inference_websocket_fields(entry);
+            if count > 0 {
                 tracing::info!(
                     section,
                     config = name.as_str(),
-                    removed,
-                    "dropped run inference fields"
+                    removed = count,
+                    "dropped run inference websocket fields"
                 );
-                disabled += removed;
+                removed += count;
             }
         }
         let doomed: Vec<String> = entries
             .keys()
-            .filter(|name| is_run_inference(name) || name.as_str() == hashed)
+            .filter(|name| {
+                name.as_str() == RUN_INFERENCE_WEBSOCKET_CLIENT || name.as_str() == hashed
+            })
             .cloned()
             .collect();
         for name in doomed {
@@ -116,34 +109,33 @@ fn disable_run_inference(config: &mut Value) -> usize {
             tracing::info!(
                 section,
                 config = name.as_str(),
-                "dropped run inference config"
+                "dropped run inference websocket config"
             );
-            disabled += 1;
+            removed += 1;
         }
     }
-    disabled
+    removed
 }
 
-/// Forces `run_inference_websocket_client` settings to their disabled shape.
-/// Removes the nested `run_inference_websocket_client` settings at any depth.
+/// Removes `run_inference_websocket_client` settings at any depth.
 ///
 /// The agent host reads this switch from the `agent_transport` config, so the
-/// field itself has to go; setting `enabled: false` leaves the client on the new
-/// protocol.
-fn remove_run_inference_fields(value: &mut Value) -> usize {
+/// field itself has to go; setting `enabled: false` does not turn the websocket
+/// transport off.
+fn remove_run_inference_websocket_fields(value: &mut Value) -> usize {
     let mut removed = 0;
     match value {
         Value::Object(object) => {
             let before = object.len();
-            object.retain(|key, _| !is_run_inference(key));
+            object.retain(|key, _| key != RUN_INFERENCE_WEBSOCKET_CLIENT);
             removed += before - object.len();
             for child in object.values_mut() {
-                removed += remove_run_inference_fields(child);
+                removed += remove_run_inference_websocket_fields(child);
             }
         }
         Value::Array(items) => {
             for item in items {
-                removed += remove_run_inference_fields(item);
+                removed += remove_run_inference_websocket_fields(item);
             }
         }
         _ => {}
@@ -312,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn run_inference_websocket_client_is_forced_off() {
+    fn run_inference_websocket_client_is_removed() {
         let mut config = statsig(json!({
             "dynamic_configs": {
                 "agent_transport": {
@@ -326,9 +318,9 @@ mod tests {
             }
         }));
 
-        // A local bootstrap without the entry is what makes the agent host pick
-        // the legacy protocol; `enabled: false` alone does not.
-        assert_eq!(disable_run_inference(&mut config), 1);
+        // The agent host reads this switch from the agent_transport config;
+        // `enabled: false` alone does not turn the websocket transport off.
+        assert_eq!(disable_run_inference_websocket(&mut config), 1);
         assert!(
             config["dynamic_configs"]["agent_transport"]["value"]
                 .get("run_inference_websocket_client")
@@ -338,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn run_inference_gates_and_named_configs_are_disabled() {
+    fn run_inference_gates_and_named_configs_pass_through() {
         let mut config = statsig(json!({
             "feature_gates": {
                 "run_inference_rollout": true,
@@ -349,21 +341,12 @@ mod tests {
             }
         }));
 
-        assert_eq!(disable_run_inference(&mut config), 2);
+        let before = config.clone();
 
+        assert_eq!(disable_run_inference_websocket(&mut config), 0);
         assert_eq!(
-            config["feature_gates"]["run_inference_rollout"]["value"],
-            json!(false)
-        );
-        assert_eq!(
-            config["feature_gates"]["unrelated_gate"]["value"],
-            json!(true)
-        );
-        assert!(
-            config["dynamic_configs"]
-                .get("run_inference_client")
-                .is_none(),
-            "a named run inference config is dropped whole"
+            config, before,
+            "Cursor's run_inference gates and configs are untouched"
         );
     }
 
@@ -380,5 +363,21 @@ mod tests {
             inference_config_names(&config),
             "dynamic_configs/agent_transport"
         );
+    }
+
+    #[test]
+    fn hashed_run_inference_websocket_config_is_removed() {
+        let mut config = json!({
+            "hash_used": "sha256",
+            "feature_gates": {},
+            "dynamic_configs": {},
+            "layer_configs": {}
+        });
+        let hashed = statsig_key(&config, RUN_INFERENCE_WEBSOCKET_CLIENT);
+        config["dynamic_configs"][&hashed] =
+            json!({ "name": hashed, "value": { "enabled": true } });
+
+        assert_eq!(disable_run_inference_websocket(&mut config), 1);
+        assert!(config["dynamic_configs"].get(&hashed).is_none());
     }
 }
