@@ -4,11 +4,11 @@ use std::collections::HashSet;
 use serde_json::{json, Value};
 
 use crate::model::{
-    project_messages, CanonicalMessage, ContentPart, MessageContent, ProjectedContent,
+    project_messages, CanonicalMessage, ContentPart, MessageContent, Origin, ProjectedContent,
     ProjectedMessage, ProviderReplayState, Role, ToolCall, ToolResultContent, ToolRoundAssistant,
 };
 
-use super::{decode, decode_pending, encode::wire_message, staged_tool_round};
+use super::{decode, decode_pending, encode::wire_message, stable_messages, staged_tool_round};
 
 #[test]
 fn pending_tool_round_is_one_complete_assistant_message_and_round_trips() {
@@ -268,4 +268,43 @@ fn opaque_cursor_reasoning_signature_round_trips_without_decoding() {
     let projected = project_messages(&[message]).unwrap();
     let encoded = wire_message(&projected[0], "model", None).unwrap();
     assert_eq!(encoded["content"][0]["signature"], signature);
+}
+
+#[test]
+fn cursor_system_message_content_is_a_plain_string() {
+    let message = CanonicalMessage::text("m1", Role::User, Origin::User, "hi");
+    let encoded = stable_messages("you are a helpful assistant", &[message], "model").unwrap();
+    let system: Value = serde_json::from_slice(&encoded[0]).unwrap();
+    assert_eq!(system["role"], "system");
+    assert_eq!(system["content"], json!("you are a helpful assistant"));
+    let user: Value = serde_json::from_slice(&encoded[1]).unwrap();
+    assert_eq!(user["content"], json!([{"type": "text", "text": "hi"}]));
+
+    let decoded = decode(&encoded[0], "system".into()).unwrap();
+    assert_eq!(decoded.role, Role::System);
+    let MessageContent::Parts { parts } = &decoded.content else {
+        panic!("expected text parts");
+    };
+    assert_eq!(
+        parts,
+        &vec![ContentPart::Text {
+            text: "you are a helpful assistant".into()
+        }]
+    );
+}
+
+#[test]
+fn cursor_system_message_text_parts_are_joined() {
+    let message = CanonicalMessage::parts(
+        "system",
+        Role::System,
+        Origin::Prompt,
+        vec![
+            ContentPart::Text { text: "one".into() },
+            ContentPart::Text { text: "two".into() },
+        ],
+    );
+    let encoded = stable_messages("", &[message], "model").unwrap();
+    let wire: Value = serde_json::from_slice(&encoded[0]).unwrap();
+    assert_eq!(wire["content"], json!("onetwo"));
 }
