@@ -1,0 +1,16 @@
+docs/compatibility.md
+  h_98470968a255e0 7-8
+docs/en/compatibility.md
+  h_98470968a255e0 7-8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.2",
+  "base_commit_sha": "93ad58e81aec237da407551781b51cdf2d8bef35",
+  "prompts": {},
+  "humans": {
+    "h_98470968a255e0": {
+      "author": "诸岳 <fuping.dfp@antgroup.com>"
+    }
+  }
+}

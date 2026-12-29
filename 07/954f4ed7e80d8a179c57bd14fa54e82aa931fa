@@ -1,0 +1,14 @@
+ops/launch-log.md
+  h_98470968a255e0 1-30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.2",
+  "base_commit_sha": "07954f4ed7e80d8a179c57bd14fa54e82aa931fa",
+  "prompts": {},
+  "humans": {
+    "h_98470968a255e0": {
+      "author": "诸岳 <fuping.dfp@antgroup.com>"
+    }
+  }
+}

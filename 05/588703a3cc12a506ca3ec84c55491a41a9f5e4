@@ -1,0 +1,20 @@
+docs/compatibility.md
+  h_98470968a255e0 16-25
+docs/en/compatibility.md
+  h_98470968a255e0 16-25
+docs/en/why-this-fork.md
+  h_98470968a255e0 9
+docs/why-this-fork.md
+  h_98470968a255e0 9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.2",
+  "base_commit_sha": "05588703a3cc12a506ca3ec84c55491a41a9f5e4",
+  "prompts": {},
+  "humans": {
+    "h_98470968a255e0": {
+      "author": "诸岳 <fuping.dfp@antgroup.com>"
+    }
+  }
+}

@@ -1,0 +1,30 @@
+server/src/cursor/conversation/output.rs
+  h_f99a5e82bb4645 119-121,1004,1050
+server/src/error.rs
+  h_f99a5e82bb4645 10-29,38-39,73
+server/src/provider/attempt.rs
+  h_f99a5e82bb4645 5,37-41,46-51,79-81,83-105
+server/src/provider/recorder.rs
+  h_f99a5e82bb4645 368-370
+server/src/run/engine.rs
+  h_f99a5e82bb4645 17-18,185,403-404,445,447-457,464,482,549,1130
+server/src/run/event.rs
+  h_f99a5e82bb4645 9-40,44,65-70,73
+server/src/run/model_cycle.rs
+  h_f99a5e82bb4645 13,32,378,384,399,494,501,519,526,534
+server/src/run/model_retry.rs
+  h_f99a5e82bb4645 1,5,9-15,17-161,167-179,181-187,189,193,198-200,202,204,209-305
+server/tests/error_lifecycle.rs
+  h_f99a5e82bb4645 17,711-948
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.1",
+  "base_commit_sha": "7fd58af6687b60b739070916b135c8846362881e",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}

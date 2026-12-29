@@ -1,0 +1,18 @@
+server/src/cursor/checkpoint/messages/encode.rs
+  h_f99a5e82bb4645 123-127,200-221
+server/src/cursor/checkpoint/messages/tests.rs
+  h_f99a5e82bb4645 7,11,272-310
+server/tests/checkpoint_recovery.rs
+  h_f99a5e82bb4645 297-307
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "18d06fe593624cb55f0186d8b1596f28d3f4cb40",
+  "prompts": {},
+  "humans": {
+    "h_f99a5e82bb4645": {
+      "author": "dengfuping <fuping.dfp@antgroup.com>"
+    }
+  }
+}

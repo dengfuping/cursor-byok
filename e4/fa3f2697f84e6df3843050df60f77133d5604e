@@ -1,0 +1,22 @@
+docs/.vitepress/config.mts
+  h_98470968a255e0 19,38,68
+docs/en/index.md
+  h_98470968a255e0 43
+docs/en/upstream-issues.md
+  h_98470968a255e0 1-32
+docs/index.md
+  h_98470968a255e0 43
+docs/upstream-issues.md
+  h_98470968a255e0 1-32
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.2",
+  "base_commit_sha": "e4fa3f2697f84e6df3843050df60f77133d5604e",
+  "prompts": {},
+  "humans": {
+    "h_98470968a255e0": {
+      "author": "诸岳 <fuping.dfp@antgroup.com>"
+    }
+  }
+}
