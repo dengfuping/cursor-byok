@@ -294,6 +294,17 @@ async fn eligible_pending_checkpoint_resumes_tools_before_the_next_model_call() 
             .unwrap()["providerOptions"]["cursor"]["pendingToolCallStartedAtMs"]
             .as_u64()
             .unwrap();
+    let root_blob = store
+        .get_blob(&BlobId::from_bytes(staged.root_prompt_messages_json.first().unwrap()).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let root: serde_json::Value = serde_json::from_slice(&root_blob).unwrap();
+    assert_eq!(root["role"], "system");
+    assert!(
+        root["content"].is_string(),
+        "Cursor's official models reject a checkpoint whose system content is an array"
+    );
     assert_eq!(provider.requests().len(), 1);
     first.disconnect().await;
 

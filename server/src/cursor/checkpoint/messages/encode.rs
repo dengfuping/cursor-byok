@@ -120,7 +120,11 @@ pub(super) fn wire_message(
         "role".into(),
         Value::String(role_name(&message.role).into()),
     );
-    root.insert("content".into(), wire_content(&message.content, model)?);
+    let content = match message.role {
+        Role::System => Value::String(system_content(&message.content)?),
+        _ => wire_content(&message.content, model)?,
+    };
+    root.insert("content".into(), content);
     root.insert("id".into(), Value::String(wire_message_id(message)));
     if let ProjectedContent::Assistant { calls, .. } = &message.content {
         let mut cursor = Map::new();
@@ -191,6 +195,28 @@ fn wire_message_id(message: &ProjectedMessage) -> String {
         ProjectedContent::ToolResult(result) => result.call_id.clone(),
         ProjectedContent::Parts(_) => message.message_id.clone(),
     }
+}
+
+/// Cursor's agent harness requires a system message's `content` to be a plain
+/// string. Every other role stays a parts array.
+fn system_content(content: &ProjectedContent) -> Result<String> {
+    let ProjectedContent::Parts(parts) = content else {
+        return Err(Error::Protocol(
+            "Cursor system message content is not textual".into(),
+        ));
+    };
+    let mut text = String::new();
+    for part in parts {
+        match part {
+            ContentPart::Text { text: chunk } => text.push_str(chunk),
+            ContentPart::Image { .. } => {
+                return Err(Error::Protocol(
+                    "Cursor system message content contains an image".into(),
+                ))
+            }
+        }
+    }
+    Ok(text)
 }
 
 fn wire_content(content: &ProjectedContent, model: &str) -> Result<Value> {
